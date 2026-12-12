@@ -5,10 +5,19 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
-    runs-on: macos-15
-    timeout-minutes: 60
+    # several runner types: macOS arm64 runners are sometimes not available at all
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
     env:
       TINYMIST_VERSION: v0.15.14
     steps:
@@ -55,8 +64,21 @@ jobs:
       - name: tinymist
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -o "$RUNNER_TEMP/bin/tinymist" \
-            "https://github.com/Myriad-Dreamin/tinymist/releases/download/$TINYMIST_VERSION/tinymist-darwin-arm64"
+          if [ "$(uname -m)" = arm64 ]; then a=arm64; t=aarch64-apple-darwin; else a=x64; t=x86_64-apple-darwin; fi
+          base=https://github.com/Myriad-Dreamin/tinymist/releases
+          got=
+          for url in "$base/download/$TINYMIST_VERSION/tinymist-darwin-$a" "$base/latest/download/tinymist-darwin-$a"; do
+            if curl -fsSL -o "$RUNNER_TEMP/bin/tinymist" "$url"; then got=1; break; fi
+          done
+          if [ -z "$got" ]; then
+            for url in "$base/download/$TINYMIST_VERSION/tinymist-$t.tar.gz" "$base/latest/download/tinymist-$t.tar.gz"; do
+              if curl -fsSL -o "$RUNNER_TEMP/tm.tgz" "$url"; then
+                tar -xzf "$RUNNER_TEMP/tm.tgz" -C "$RUNNER_TEMP"
+                find "$RUNNER_TEMP" -name tinymist -type f -perm -u+x -exec cp {} "$RUNNER_TEMP/bin/tinymist" \; -quit
+                got=1; break
+              fi
+            done
+          fi
           chmod +x "$RUNNER_TEMP/bin/tinymist"
           "$RUNNER_TEMP/bin/tinymist" --version
           echo "TINYMIST=$RUNNER_TEMP/bin/tinymist" >> "$GITHUB_ENV"
@@ -71,19 +93,19 @@ jobs:
         if: always()
         run: |
           if [ -d dist/Plars.app ]; then
-            ditto -c -k --keepParent dist/Plars.app dist/Plars-macos-arm64.zip
+            ditto -c -k --keepParent dist/Plars.app "dist/Plars-macos-$(uname -m).zip"
           fi
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Plars-macos-arm64
-          path: dist/Plars-macos-arm64.zip
+          name: Plars-${{ matrix.os }}
+          path: dist/Plars-macos-*.zip
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smoke-test
+          name: smoke-test-${{ matrix.os }}
           path: smoke/
           if-no-files-found: ignore

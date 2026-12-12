@@ -173,6 +173,21 @@ pub extern "C" fn plars_symbol_snippet(text: *const c_char, offset: usize, name:
     out(r.unwrap_or_else(|_| glyph.clone()))
 }
 
+/// Markdown (a package README) as HTML: tables, strikethrough, task lists
+/// and footnotes as GitHub writes them.
+#[no_mangle]
+pub extern "C" fn plars_markdown_html(text: *const c_char) -> *mut c_char {
+    let text = arg(text);
+    let r = catch_unwind(|| {
+        use pulldown_cmark::{html, Options, Parser};
+        let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
+        let mut out_html = String::new();
+        html::push_html(&mut out_html, Parser::new_ext(&text, opts));
+        out_html
+    });
+    out(r.unwrap_or_default())
+}
+
 /// Fetches template package `spec` (`@preview/name[:version]`) and copies its
 /// template folder to `dest`: `{"ok":true}` or `{"ok":false,"error"}`.
 #[no_mangle]

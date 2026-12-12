@@ -19,6 +19,7 @@ typst-layout = "0.15.1"
 typst-render = "0.15.1"
 typst-ide = "0.15.1"
 typst-kit = { version = "0.15.1", default-features = false, features = ["embedded-fonts", "scan-fonts", "system-files", "system-downloader", "datetime"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [profile.release]
 lto = "thin"

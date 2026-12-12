@@ -523,6 +523,23 @@ public enum Git {
         return (os, ns)
     }
 
+    /// The diff of a file's text at HEAD (`old`, empty when it's new) against
+    /// the file on disk (`new`, empty when deleted); `state` as `Change.state`.
+    public static func fileDiff(path: String, old: String, new: String, state: Character) -> FileDiff {
+        var f: FileDiff
+        if old.contains("\0") || new.contains("\0") {
+            f = FileDiff(path: path)
+            f.note("Binary file: not shown")
+        } else if let d = parseDiff(Diff.unified(old, new, name: path)).last {
+            f = d
+        } else {
+            f = FileDiff(path: path)
+            f.finish()
+        }
+        f.status = state == "?" ? "A" : state
+        return f
+    }
+
     /// "a minute ago"-style relative dates are left to the UI; this is the plain date.
     public static func date(_ ts: Int) -> String {
         let f = DateFormatter()

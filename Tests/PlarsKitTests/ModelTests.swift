@@ -2,6 +2,21 @@ import XCTest
 @testable import PlarsKit
 
 final class GitTests: XCTestCase {
+    func testFileDiffMarksNewAndBinaryFiles() {
+        let f = Git.fileDiff(path: "a.typ", old: "", new: "hello\nworld\n", state: "?")
+        XCTAssertEqual(f.status, "A")
+        XCTAssertEqual(f.added, 2)
+        XCTAssertEqual(f.removed, 0)
+        let changed = Git.fileDiff(path: "a.typ", old: "one\ntwo\n", new: "one\nthree\n", state: "M")
+        XCTAssertEqual(changed.added, 1)
+        XCTAssertEqual(changed.removed, 1)
+        XCTAssertTrue(changed.lines.contains { $0.kind == .hunk })
+        let bin = Git.fileDiff(path: "x.png", old: "\0PNG", new: "\0PNG2", state: "M")
+        XCTAssertEqual(bin.lines.map(\.kind), [.note])
+        let same = Git.fileDiff(path: "a.typ", old: "x\n", new: "x\n", state: "M")
+        XCTAssertEqual(same.lines.first?.text, "No changes in the text")
+    }
+
     func testParseStatusReadsBranchAndChanges() {
         let out = "# branch.oid 1234\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0"
             + "1 .M N... 100644 100644 100644 aaa bbb src/a file.typ\0"

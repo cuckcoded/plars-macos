@@ -42,6 +42,9 @@ char *plars_cursor(PlarsRenderer *r, const char *path, size_t line, size_t colum
 char *plars_symbols(void);
 char *plars_symbol_snippet(const char *text, size_t offset_utf16, const char *name, const char *glyph);
 
+/* Markdown as HTML (free with plars_string_free). */
+char *plars_markdown_html(const char *text);
+
 // {"ok":true} | {"ok":false,"error"}
 char *plars_init_template(const char *spec, const char *dest);
 // {"ok":true,"path"} | {"ok":false,"error"}

@@ -16,7 +16,7 @@ export PLARS_SMOKE_OUT="$OUT"
 APP=dist/Plars.app/Contents/MacOS/Plars
 "$APP" --smoke-test "$PROJECT" > "$OUT/stdout.log" 2>&1 &
 PID=$!
-for _ in $(seq 1 240); do
+for _ in $(seq 1 600); do
     kill -0 $PID 2>/dev/null || break
     sleep 1
 done

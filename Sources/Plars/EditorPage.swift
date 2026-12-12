@@ -212,6 +212,12 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
         }
     }
 
+    /// Forget the edits as far as "modified" goes (saved or discarded elsewhere).
+    func markSaved() {
+        savedText = textView.string
+        updateModified()
+    }
+
     /// Changed on disk since we loaded/saved it?
     var diskChanged: Bool {
         guard let now = Paths.modificationDate(path), let saved = savedMtime else { return false }

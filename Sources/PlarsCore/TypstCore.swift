@@ -43,6 +43,9 @@ public enum TypstCore {
     }
 
     /// Fetches a template and copies its template folder to `dest` (`typst init`). Blocks.
+    /// Markdown (a package README) as HTML.
+    public static func markdownHTML(_ text: String) -> String { take(plars_markdown_html(text)) }
+
     public static func initTemplate(spec: String, dest: String) -> Result<Void, CoreError> {
         let r = json(plars_init_template(spec, dest))
         return r["ok"].bool == true ? .success(()) : .failure(CoreError(message: r["error"].string ?? "Couldn’t create the project"))

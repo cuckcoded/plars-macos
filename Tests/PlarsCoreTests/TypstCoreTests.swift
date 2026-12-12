@@ -32,6 +32,13 @@ final class TypstCoreTests: XCTestCase {
         XCTAssertTrue(errors[0].hasPrefix("main.typ:1: "), errors[0])
     }
 
+    func testMarkdownHTML() {
+        let html = TypstCore.markdownHTML("# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n")
+        XCTAssertTrue(html.contains("<h1>Title</h1>"))
+        XCTAssertTrue(html.contains("<table>"))
+        XCTAssertTrue(html.contains("checkbox"))
+    }
+
     func testSymbolsAndSnippets() {
         let syms = TypstCore.symbols()
         XCTAssertTrue(syms.contains { $0.name == "sym.arrow.r.long" && $0.glyph == "⟶" && $0.kind == "Arrows" })

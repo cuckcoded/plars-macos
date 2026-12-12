@@ -251,6 +251,7 @@ final class FindBar: NSView, NSSearchFieldDelegate, NSTextFieldDelegate {
     private var regexButton: NSButton!
     private var replaceRow: NSStackView!
     private var matches: [NSRange] = []
+    var matchCount: Int { matches.count }
     var showReplace = false {
         didSet { replaceRow.isHidden = !showReplace }
     }

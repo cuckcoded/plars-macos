@@ -1,0 +1,5 @@
+module CPlarsCore [system] {
+    header "shim.h"
+    link "plars_core"
+    export *
+}

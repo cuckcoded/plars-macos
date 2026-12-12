@@ -1,0 +1,198 @@
+import XCTest
+@testable import PlarsKit
+
+final class JSONTests: XCTestCase {
+    func testRoundTrip() {
+        let text = #"{"a":1,"b":[true,false,null],"c":"x\"y\né😀","d":-1.5,"e":{}}"#
+        let v = JSON.parse(text)!
+        XCTAssertEqual(v["a"].int, 1)
+        XCTAssertEqual(v["b"][0].bool, true)
+        XCTAssertTrue(v["b"][2].isNull)
+        XCTAssertEqual(v["c"].string, "x\"y\né😀")
+        XCTAssertEqual(v["d"].double, -1.5)
+        XCTAssertEqual(JSON.parse(v.serialized()), v)
+        XCTAssertNil(JSON.parse("{bad}"))
+        XCTAssertEqual(JSON(42).serialized(), "42")
+    }
+
+    func testSubscriptSet() {
+        var v: JSON = ["jsonrpc": "2.0"]
+        v["params"] = ["x": 1]
+        XCTAssertEqual(v["params"]["x"].int, 1)
+        v["params"] = .null
+        XCTAssertTrue(v["params"].isNull)
+    }
+}
+
+final class RPCTests: XCTestCase {
+    /// An unknown header, a lowercase length, a body that isn't JSON, a frame without a length.
+    func testReadFrameSkipsWhatItCannotRead() {
+        let input = "Content-Length: 7\r\n\r\n{\"a\":1}Content-Type: application/json\r\ncontent-length: 3\r\n\r\nbad\r\nContent-Length: 2\r\n\r\n[]"
+        var r = FrameReader()
+        // fed in pieces, as pipes deliver it
+        var out: [JSON] = []
+        for chunk in Array(input.utf8).chunked(5) { out += r.feed(chunk) }
+        XCTAssertEqual(out, [["a": 1], []])
+    }
+
+    func testEncode() {
+        let d = FrameReader.encode(["a": "é"])
+        XCTAssertEqual(String(decoding: d, as: UTF8.self), "Content-Length: 10\r\n\r\n{\"a\":\"é\"}")
+    }
+}
+
+extension Array {
+    func chunked(_ n: Int) -> [[Element]] {
+        stride(from: 0, to: count, by: n).map { Array(self[$0..<Swift.min($0 + n, count)]) }
+    }
+}
+
+final class FilesTests: XCTestCase {
+    var tmp: String!
+
+    override func setUp() {
+        tmp = NSTemporaryDirectory() + "plars-test-\(UUID().uuidString)"
+        try! FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: tmp)
+    }
+
+    func testCopyAllCopiesFoldersNextToAFreeName() throws {
+        let src = tmp + "/a.d"
+        try FileManager.default.createDirectory(atPath: src + "/sub", withIntermediateDirectories: true)
+        try "hi".write(toFile: src + "/sub/x.typ", atomically: true, encoding: .utf8)
+        let to = Files.freeName(src)
+        XCTAssertEqual(to, tmp + "/a 2.d")
+        try Files.copyAll(src, to)
+        XCTAssertEqual(Files.readUTF8(to + "/sub/x.typ"), "hi")
+        XCTAssertEqual(Files.freeName(src), tmp + "/a 3.d")
+        // never overwrites
+        XCTAssertThrowsError(try Files.copyAll(src, to))
+    }
+
+    func testWriteAtomicKeepsPermissionsAndSymlinks() throws {
+        let script = tmp + "/build.sh"
+        try "old".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        let link = tmp + "/link.sh"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: script)
+
+        try Files.writeAtomic(link, "new")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: link)[.type] as? FileAttributeType, .typeSymbolicLink)
+        XCTAssertEqual(Files.readUTF8(script), "new")
+        let perms = try FileManager.default.attributesOfItem(atPath: script)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(perms?.intValue ?? 0 & 0o777, 0o755)
+        // a new file in a new folder, and no temporary file left behind
+        try Files.writeAtomic(tmp + "/sub/new.typ", "x")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp).count, 3)
+    }
+
+    func testGuessMain() throws {
+        try "".write(toFile: tmp + "/b.typ", atomically: true, encoding: .utf8)
+        try "".write(toFile: tmp + "/a.typ", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Project.guessMain(tmp), tmp + "/a.typ")
+        try "".write(toFile: tmp + "/report.typ", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Project.guessMain(tmp), tmp + "/report.typ")
+        try FileManager.default.createDirectory(atPath: tmp + "/template", withIntermediateDirectories: true)
+        try "".write(toFile: tmp + "/template/thesis.typ", atomically: true, encoding: .utf8)
+        try "[package]\nname = \"x\" # a comment\n\n[template]\npath = \"template\"\nentrypoint = \"thesis.typ\"\n"
+            .write(toFile: tmp + "/typst.toml", atomically: true, encoding: .utf8)
+        XCTAssertEqual(Project.guessMain(tmp), tmp + "/template/thesis.typ")
+    }
+
+    func testSettingsDefaultsMigrationAndBadFiles() throws {
+        let path = tmp + "/settings.json"
+        try #"{"vim_mode": true, "font_size": 15, "unknown": 1}"#.write(toFile: path, atomically: true, encoding: .utf8)
+        let s = Settings.load(path: path)
+        XCTAssertEqual(s.data.keymap, "vim")
+        XCTAssertEqual(s.data.fontSize, 15)
+        XCTAssertEqual(s.data.tabWidth, 2)
+        var heard: [String] = []
+        s.connect { heard.append($0) }
+        for i in 0..<12 { s.addRecent("/p\(i)") }
+        s.addRecent("/p3")
+        XCTAssertEqual(s.data.recentProjects.count, 10)
+        XCTAssertEqual(s.data.recentProjects.first, "/p3")
+        XCTAssertEqual(heard.last, "recent_projects")
+        XCTAssertEqual(Settings.load(path: path).data.recentProjects.first, "/p3")
+
+        try "{not json".write(toFile: path, atomically: true, encoding: .utf8)
+        XCTAssertEqual(Settings.load(path: path).data, SettingsData())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".bad"))
+    }
+
+    func testFindOutputAndTOML() {
+        XCTAssertEqual(Project.findOutput(["result": [["path": "/x/a.pdf"]]]), "/x/a.pdf")
+        XCTAssertEqual(Project.findOutput("/y.png"), "/y.png")
+        XCTAssertNil(Project.findOutput(["n": 1]))
+        let t = TOML.parse("[package]\nname = \"cetz\"\nkeywords = [\n  \"a\", # x\n  \"b\"\n]\nversion = '1.0.0'\n")
+        XCTAssertEqual(t["package.name"]?.string, "cetz")
+        XCTAssertEqual(t["package.keywords"]?.strings, ["a", "b"])
+        XCTAssertEqual(t["package.version"]?.string, "1.0.0")
+    }
+
+    func testLineIndexAndTextEdits() {
+        let text = "a😀b\nsecond\n"
+        let idx = LineIndex(text)
+        XCTAssertEqual(idx.lineCount, 3)
+        XCTAssertEqual(idx.offset(line: 0, character: 3), 3) // after the surrogate pair
+        XCTAssertEqual(idx.offset(line: 0, character: 99), 4)
+        XCTAssertEqual(idx.offset(line: 9, character: 0), (text as NSString).length)
+        XCTAssertEqual(idx.position(6).line, 1)
+        let edits: [JSON] = [
+            ["range": ["start": ["line": 1, "character": 0], "end": ["line": 1, "character": 6]], "newText": "2nd"],
+            ["range": ["start": ["line": 0, "character": 0], "end": ["line": 0, "character": 1]], "newText": "A"],
+        ]
+        XCTAssertEqual(TextEdits.apply(edits, to: text), "A😀b\n2nd\n")
+    }
+}
+
+final class MarkdownTests: XCTestCase {
+    func testDocBlocksFromATinymistHover() {
+        // shortened from tinymist's hover on `lorem`
+        let md = "```typc\nlet lorem(\n  words: int,\n) = str;\n```\n\n---\n\nCreates blind text.\n\n"
+            + "This yields a _Lorem Ipsum_ text of `words` words.\n\n## Example\n\n"
+            + "```typ\n>>> #set page(width: 5cm)\n= Blind Text\n#lorem(30)\n```\n\n"
+            + "# Positional Parameters\n\n- one\n- two & <more>\n\n---\n\n"
+            + "[Open docs](https://typst.app/docs/reference/text/lorem/?a=1&b=2)"
+        let blocks = Markdown.docBlocks(md)
+        func text(_ b: Markdown.DocBlock) -> String? { if case let .text(s) = b { return Markdown.markup(s) }; return nil }
+        XCTAssertEqual(blocks.count, 7)
+        XCTAssertEqual(blocks[0], .code("let lorem(\n  words: int,\n) = str;"))
+        XCTAssertEqual(blocks[1], .rule)
+        XCTAssertEqual(text(blocks[2]), "Creates blind text.\n\nThis yields a <i>Lorem Ipsum</i> text of <tt>words</tt> words.\n\n<b>Example</b>")
+        XCTAssertEqual(blocks[3], .code("= Blind Text\n#lorem(30)"))
+        XCTAssertEqual(text(blocks[4]), "<span size='large' weight='bold'>Positional Parameters</span>\n\n• one\n• two &amp; &lt;more&gt;")
+        XCTAssertEqual(blocks[5], .rule)
+        XCTAssertEqual(text(blocks[6]), "<a href=\"https://typst.app/docs/reference/text/lorem/?a=1&amp;b=2\">Open docs</a>")
+        XCTAssertEqual(Markdown.markup(Markdown.docSpans("Hi `x`\n\n```\na<b\n```")), "Hi <tt>x</tt>\n\n<tt>a&lt;b</tt>")
+    }
+
+    func testHTML() {
+        let html = Markdown.html("# Title\n\nSome **bold** and *it* `code` ~~gone~~ [link](https://x.y \"t\")\n\n![img](a.png)\n\n1. one\n2. two\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n\n> quote\n\n<div align=\"center\">raw</div>\n\n    indented")
+        XCTAssertTrue(html.contains("<h1 id=\"title\">Title</h1>"), html)
+        XCTAssertTrue(html.contains("<strong>bold</strong>"))
+        XCTAssertTrue(html.contains("<em>it</em>"))
+        XCTAssertTrue(html.contains("<code>code</code>"))
+        XCTAssertTrue(html.contains("<del>gone</del>"))
+        XCTAssertTrue(html.contains("<a href=\"https://x.y\" title=\"t\">link</a>"))
+        XCTAssertTrue(html.contains("<img src=\"a.png\" alt=\"img\" />"))
+        XCTAssertTrue(html.contains("<ol>\n<li>one\n</li>"))
+        XCTAssertTrue(html.contains("checked"))
+        XCTAssertTrue(html.contains("<th style=\"text-align: left\">a</th>"))
+        XCTAssertTrue(html.contains("<blockquote>"))
+        XCTAssertTrue(html.contains("<div align=\"center\">raw</div>"))
+        XCTAssertTrue(html.contains("<pre><code>indented"))
+        XCTAssertEqual(Markdown.html("snake_case_name and __strong__"), "<p>snake_case_name and <strong>strong</strong></p>\n")
+    }
+}
+
+final class LSPTests: XCTestCase {
+    func testTinymistConfig() {
+        let c = LSPClient.tinymistConfig()
+        XCTAssertEqual(c["exportPdf"].string, "never")
+        XCTAssertEqual(c["preview"]["background"]["enabled"].bool, false)
+    }
+}

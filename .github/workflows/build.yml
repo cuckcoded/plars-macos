@@ -1,0 +1,89 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TINYMIST_VERSION: v0.15.14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchains
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          rustup show active-toolchain || rustup default stable
+          cargo --version
+
+      - name: Restore the Rust build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**') }}
+          restore-keys: core-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Rust core
+        working-directory: core
+        run: |
+          cargo build --release
+          cargo rustc --release --lib --crate-type staticlib -- --print native-static-libs 2>&1 | grep -i "native-static-libs" || true
+          cargo test --release
+
+      - name: Save the Rust build
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**') }}
+
+      - name: Swift tests
+        run: swift test
+
+      - name: tinymist
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/tinymist" \
+            "https://github.com/Myriad-Dreamin/tinymist/releases/download/$TINYMIST_VERSION/tinymist-darwin-arm64"
+          chmod +x "$RUNNER_TEMP/bin/tinymist"
+          "$RUNNER_TEMP/bin/tinymist" --version
+          echo "TINYMIST=$RUNNER_TEMP/bin/tinymist" >> "$GITHUB_ENV"
+
+      - name: Build Plars.app
+        run: ./scripts/bundle.sh
+
+      - name: Smoke test
+        run: ./scripts/smoke.sh
+
+      - name: Package
+        if: always()
+        run: |
+          if [ -d dist/Plars.app ]; then
+            ditto -c -k --keepParent dist/Plars.app dist/Plars-macos-arm64.zip
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Plars-macos-arm64
+          path: dist/Plars-macos-arm64.zip
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test
+          path: smoke/
+          if-no-files-found: ignore

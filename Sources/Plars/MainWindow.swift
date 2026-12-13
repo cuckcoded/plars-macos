@@ -597,6 +597,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
             updatePreview()
             refreshOutline()
         case let .exit(code):
+            // the pages would otherwise keep talking to the dead client
+            for p in pages { p.detachLSP() }
             lsp = nil
             previewTask = nil
             ready = false

@@ -16,13 +16,16 @@ public enum RPCEvent {
 /// without a length are dropped.
 public struct FrameReader {
     private var buffer: [UInt8] = []
+    /// Bytes before this index are consumed; the buffer is compacted once per
+    /// `feed`, not once per frame.
+    private var start = 0
     public init() {}
 
     public mutating func feed(_ data: [UInt8]) -> [JSON] {
         buffer.append(contentsOf: data)
         var out: [JSON] = []
         while true {
-            var pos = 0
+            var pos = start
             var length: Int?
             var headerDone = false
             while let nl = buffer[pos...].firstIndex(of: 10) {
@@ -36,18 +39,22 @@ public struct FrameReader {
                 }
             }
             if !headerDone { break }
-            guard let n = length else {
-                buffer.removeFirst(pos)
+            guard let n = length, n >= 0 else {
+                start = pos
                 continue
             }
-            guard buffer.count >= pos + n else { break }
+            guard buffer.count - pos >= n else { break }
             let body = Data(buffer[pos..<pos + n])
-            buffer.removeFirst(pos + n)
+            start = pos + n
             if let v = JSON.parse(data: body) {
                 out.append(v)
             } else {
                 FileHandle.standardError.write("plars: bad message\n".data(using: .utf8)!)
             }
+        }
+        if start > 0 {
+            buffer.removeFirst(start)
+            start = 0
         }
         return out
     }
@@ -61,14 +68,23 @@ public struct FrameReader {
     }
 }
 
-public final class Transport {
+/// `@unchecked Sendable`: `inputOpen` and the pipe are only touched on `writer`.
+public final class Transport: @unchecked Sendable {
     private let process: Process
     private let stdinPipe = Pipe()
-    private var stdinOpen = true
-    private let lock = NSLock()
+    /// Writes happen here, in order, so a child that stops reading can't
+    /// freeze the main thread. `inputOpen` is only touched on this queue.
+    private let writer = DispatchQueue(label: "plars-rpc-in")
+    private var inputOpen = true
     public var onEvent: ((RPCEvent) -> Void)?
 
+    /// Writing to a child that has exited raises SIGPIPE, whose default
+    /// action kills the whole app (and its unsaved work). Ignored, the write
+    /// fails with EPIPE instead, which `send` handles.
+    private static let ignoreSigpipe: Void = { signal(SIGPIPE, SIG_IGN) }()
+
     public init(argv: [String], cwd: String) throws {
+        _ = Transport.ignoreSigpipe
         process = Process()
         process.executableURL = URL(fileURLWithPath: argv[0])
         process.arguments = Array(argv.dropFirst())
@@ -78,6 +94,10 @@ public final class Transport {
         process.standardInput = stdinPipe
         process.standardOutput = stdout
         process.standardError = stderr
+        #if canImport(Darwin)
+        // belt and braces: this pipe never raises SIGPIPE, whatever the process does with the signal
+        _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif
         try process.run()
 
         let proc = process
@@ -124,28 +144,39 @@ public final class Transport {
     public var isRunning: Bool { process.isRunning }
 
     public func send(_ msg: JSON) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard stdinOpen else { return }
         let data = FrameReader.encode(msg)
-        do {
-            if #available(macOS 10.15.4, *) {
-                try stdinPipe.fileHandleForWriting.write(contentsOf: data)
-            } else {
-                stdinPipe.fileHandleForWriting.write(data)
+        writer.async { [self] in
+            guard inputOpen else { return }
+            do {
+                if #available(macOS 10.15.4, *) {
+                    try stdinPipe.fileHandleForWriting.write(contentsOf: data)
+                } else {
+                    stdinPipe.fileHandleForWriting.write(data)
+                }
+            } catch {
+                // the child is gone: drop this and everything after it
+                inputOpen = false
             }
-        } catch {
-            stdinOpen = false
         }
     }
 
-    public func kill() {
-        lock.lock()
-        if stdinOpen {
-            stdinOpen = false
+    /// Close the child's stdin once everything sent so far is written.
+    public func closeInput() {
+        writer.async { [self] in
+            guard inputOpen else { return }
+            inputOpen = false
             try? stdinPipe.fileHandleForWriting.close()
         }
-        lock.unlock()
+    }
+
+    /// Wait until everything sent so far has been written (or dropped).
+    public func waitForWrites() {
+        writer.sync {}
+    }
+
+    public func kill() {
+        closeInput()
+        // a write blocked on a full pipe fails once the child is gone, so the close above can run
         if process.isRunning { process.terminate() }
     }
 }

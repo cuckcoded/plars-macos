@@ -40,6 +40,12 @@ public final class LSPClient {
     private var pending: [Int: Callback] = [:]
     private var queue: [Queued] = []
     public private(set) var ready = false
+    /// The server exited, or `stop` was called: requests fail at once and
+    /// notifications are dropped, instead of queueing forever.
+    public private(set) var finished = false
+    /// `stop` was called: this client has been replaced, so its events
+    /// (its exit above all) no longer reach the handler.
+    private var stopped = false
     private let handler: (LSPEvent) -> Void
 
     public init(tinymist: String, root: String, handler: @escaping (LSPEvent) -> Void) throws {
@@ -74,7 +80,7 @@ public final class LSPClient {
             ],
         ]
         rawRequest("initialize", params) { [weak self] res in
-            guard let self else { return }
+            guard let self, !self.finished else { return }
             if case let .failure(e) = res {
                 self.handler(.log("[plars] initialize failed: \(e.message)"))
                 return
@@ -101,18 +107,27 @@ public final class LSPClient {
             rawRequest("shutdown", .null, nil)
             rawNotify("exit", .null)
         }
-        ready = false
+        stopped = true
+        finish("language server stopped")
         let t = transport
+        t.closeInput() // after the messages above: tinymist sees EOF and exits
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { t.kill() }
     }
 
     // MARK: public API
 
     public func request(_ method: String, _ params: JSON, _ cb: @escaping Callback) {
-        if ready { rawRequest(method, params, cb) } else { queue.append(.request(method, params, cb)) }
+        if finished {
+            DispatchQueue.main.async { cb(.failure(LSPError(value: ["message": "language server is not running"]))) }
+        } else if ready {
+            rawRequest(method, params, cb)
+        } else {
+            queue.append(.request(method, params, cb))
+        }
     }
 
     public func notify(_ method: String, _ params: JSON) {
+        if finished { return }
         if ready { rawNotify(method, params) } else { queue.append(.notify(method, params)) }
     }
 
@@ -166,16 +181,30 @@ public final class LSPClient {
 
     private func onEvent(_ ev: RPCEvent) {
         switch ev {
-        case let .message(msg): onMessage(msg)
-        case let .stderr(line): handler(.log(line))
+        case let .message(msg):
+            if !stopped { onMessage(msg) }
+        case let .stderr(line):
+            if !stopped { handler(.log(line)) }
         case let .exit(code):
-            ready = false
-            let callbacks = pending.values
-            pending.removeAll()
-            for cb in callbacks { cb(.failure(LSPError(value: ["message": "language server exited"]))) }
-            handler(.exit(code))
+            finish("language server exited")
+            if !stopped { handler(.exit(code)) }
         }
     }
+
+    /// No more traffic: fail every waiting request, queued or sent.
+    func finish(_ why: String) {
+        finished = true
+        ready = false
+        let error = LSPError(value: ["message": JSON(why)])
+        var callbacks = Array(pending.values)
+        pending.removeAll()
+        for q in queue { if case let .request(_, _, cb?) = q { callbacks.append(cb) } }
+        queue.removeAll()
+        for cb in callbacks { cb(.failure(error)) }
+    }
+
+    /// For tests: requests waiting in the queue or on a reply.
+    var waitingCount: Int { pending.count + queue.count }
 
     /// Handles one message from the server (internal so tests can feed it).
     func onMessage(_ msg: JSON) {
@@ -239,6 +268,10 @@ public final class DAPClient {
     /// tinymist rejects `{}` for argument-less requests (configurationDone,
     /// threads), so `.null` omits the `arguments` field entirely.
     public func request(_ command: String, _ args: JSON, _ cb: @escaping Callback) {
+        guard alive else {
+            DispatchQueue.main.async { cb(false, .null, "debug adapter exited") }
+            return
+        }
         seq += 1
         var msg: JSON = ["seq": JSON(seq), "type": "request", "command": JSON(command)]
         if !args.isNull { msg["arguments"] = args }

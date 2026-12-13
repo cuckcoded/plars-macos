@@ -39,6 +39,38 @@ final class RPCTests: XCTestCase {
         let d = FrameReader.encode(["a": "é"])
         XCTAssertEqual(String(decoding: d, as: UTF8.self), "Content-Length: 10\r\n\r\n{\"a\":\"é\"}")
     }
+
+    /// A negative length used to build a reversed range and trap.
+    func testNegativeLengthIsSkipped() {
+        var r = FrameReader()
+        let out = r.feed(Array("Content-Length: -5\r\n\r\nContent-Length: 2\r\n\r\n{}".utf8))
+        XCTAssertEqual(out, [[:]])
+    }
+
+    func testManyFramesInOneFeed() {
+        var data = Data()
+        for i in 0..<5000 { data.append(FrameReader.encode(["i": JSON(i)])) }
+        var r = FrameReader()
+        let out = r.feed([UInt8](data))
+        XCTAssertEqual(out.count, 5000)
+        XCTAssertEqual(out.last?["i"].int, 4999)
+        // and a frame split across feeds still comes out whole
+        let one = [UInt8](FrameReader.encode(["x": "y"]))
+        XCTAssertEqual(r.feed(Array(one[..<10])), [])
+        XCTAssertEqual(r.feed(Array(one[10...])), [["x": "y"]])
+    }
+
+    /// Writing to a child that has exited raised SIGPIPE and killed the app.
+    func testSendAfterChildExitDoesNotKillUs() throws {
+        let t = try Transport(argv: ["/bin/sh", "-c", "exit 0"], cwd: "/")
+        let deadline = Date().addingTimeInterval(10)
+        while t.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertFalse(t.isRunning)
+        for i in 0..<3 { t.send(["jsonrpc": "2.0", "method": JSON("m\(i)")]) }
+        t.waitForWrites()
+        t.kill()
+        t.waitForWrites()
+    }
 }
 
 extension Array {
@@ -194,5 +226,44 @@ final class LSPTests: XCTestCase {
         let c = LSPClient.tinymistConfig()
         XCTAssertEqual(c["exportPdf"].string, "never")
         XCTAssertEqual(c["preview"]["background"]["enabled"].bool, false)
+    }
+
+    /// A client whose server died used to queue every request and every
+    /// full-text change forever.
+    func testDeadServerFailsRequestsAndQueuesNothing() throws {
+        let exited = expectation(description: "exit event")
+        // `sh lsp` fails at once: no such script
+        let client = try LSPClient(tinymist: "/bin/sh", root: NSTemporaryDirectory()) { ev in
+            if case .exit = ev { exited.fulfill() }
+        }
+        wait(for: [exited], timeout: 10)
+        XCTAssertTrue(client.finished)
+        XCTAssertEqual(client.waitingCount, 0)
+        for i in 0..<100 { client.didChange(path: "/tmp/x.typ", text: String(repeating: "x", count: 1000), version: i) }
+        let failed = expectation(description: "request fails")
+        client.request("textDocument/hover", [:]) { res in
+            if case .failure = res { failed.fulfill() }
+        }
+        wait(for: [failed], timeout: 5)
+        XCTAssertEqual(client.waitingCount, 0)
+    }
+
+    /// Requests made before the server is ready fail when it is stopped,
+    /// and a stopped client's exit doesn't reach the handler.
+    func testStopFailsQueuedRequests() throws {
+        var events: [String] = []
+        let client = try LSPClient(tinymist: "/bin/sh", root: NSTemporaryDirectory()) { ev in
+            if case .exit = ev { events.append("exit") }
+        }
+        let failed = expectation(description: "queued request fails")
+        client.request("textDocument/hover", [:]) { res in
+            if case .failure = res { failed.fulfill() }
+        }
+        client.stop()
+        wait(for: [failed], timeout: 5)
+        XCTAssertEqual(client.waitingCount, 0)
+        // give the child time to exit and its event time to arrive
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(events, [])
     }
 }

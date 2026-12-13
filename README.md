@@ -83,4 +83,6 @@ scripts/                  bundle.sh (Plars.app), smoke.sh (runs the app's smoke 
 completion and export, project search, Git commit, debugger, Vim keys, tabs,
 detached preview, Universe, preferences, closing with unsaved changes), takes
 a screenshot of each step and writes `smoke/report.json`. Steps that need the
-network or tinymist are optional; the others fail the run.
+network or tinymist are optional; the others fail the run. If the app crashes,
+the script prints the crash report and an lldb backtrace. CI runs it on Apple
+silicon and Intel macOS runners and keeps the screenshots as an artifact.

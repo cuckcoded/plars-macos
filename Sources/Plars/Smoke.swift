@@ -260,10 +260,12 @@ final class SmokeTest {
             tv.setSelectedRange(r)
             self.page.runCommand("cursor.select-all-matches")
             let n = self.page.model.carets.count
-            self.snap(self.win.window, "04b-carets")
-            self.page.model.clearCarets()
-            tv.setSelectedRange(NSRange(location: 0, length: 0))
-            done(n == 3, "\(n) caret(s) on “total”")
+            self.settle(0.4) {
+                self.snap(self.win.window, "04b-carets")
+                self.page.model.clearCarets()
+                tv.setSelectedRange(NSRange(location: 0, length: 0))
+                done(n == 3, "\(n) caret(s) on “total”")
+            }
         }
 
         step("save") { done in

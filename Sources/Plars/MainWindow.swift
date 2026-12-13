@@ -969,12 +969,14 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
 
     /// The file tree saw a file change: Git's status may have too.
     func filesChanged() {
-        git.refreshSoon()
+        git?.refreshSoon()
     }
 
     /// Git's state changed: recolour the file tree and, when HEAD moved,
     /// reload what the editors' change bars compare against.
     func gitStatusChanged(headMoved: Bool) {
+        // the Git panel reports its first state while the window is still being built
+        guard let git, let fileTree else { return }
         fileTree.setGitClasses(git.fileClasses())
         let summary = git.summary()
         gitButton.isHidden = summary == nil

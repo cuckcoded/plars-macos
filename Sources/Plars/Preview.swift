@@ -316,6 +316,9 @@ final class PageView: NSObject {
         ])
         errorBar.isHidden = true
 
+        // overlay scrollers take no width, so "Fit" stays the same whether
+        // the system shows scroll bars always or only while scrolling
+        scroll.scrollerStyle = .overlay
         scroll.postsFrameChangedNotifications = true
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(resized), name: NSView.frameDidChangeNotification, object: scroll)
@@ -465,7 +468,8 @@ final class PageView: NSObject {
         if let z = zoom {
             s = z
         } else {
-            let avail = Double(scroll.contentView.bounds.width) - 2 * Double(margin)
+            // a point less than the width, so rounding never adds a horizontal scroll bar
+            let avail = Double(scroll.contentView.bounds.width) - 2 * Double(margin) - 1
             let widest = slots.map(\.info.width).max() ?? 0
             guard avail > 0, widest > 0 else {
                 layoutColumn()

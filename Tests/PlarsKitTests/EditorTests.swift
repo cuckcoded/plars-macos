@@ -16,6 +16,8 @@ final class MemoryHost: TextHost {
     var lineComment: String? = "//"
     var blockComment: (String, String)? = ("/*", "*/")
     weak var model: EditorModel?
+    /// Called with the selection an undo leaves, as NSTextView selects the restored text.
+    var undoSelects: ((Int, Int) -> Void)?
 
     init(_ s: String) { buffer = NSMutableString(string: s) }
 
@@ -41,6 +43,7 @@ final class MemoryHost: TextHost {
         redoStack.append(string)
         buffer.setString(s)
         model?.setPrimary(0, 0)
+        if let f = undoSelects, buffer.length > 0 { model?.setPrimary(1, 0); f(1, 0) }
     }
     func redo() {
         guard let s = redoStack.popLast() else { return }
@@ -305,6 +308,17 @@ final class VimTests: XCTestCase {
         v.handle("<C-r>")
         XCTAssertEqual(host.string, "def")
         _ = model
+    }
+
+    func testUndoSelectionStaysNormal() {
+        // NSTextView selects the text an undo restores; Vim stays in normal mode
+        let (host, model, v) = vim("|abc", "x")
+        XCTAssertEqual(host.string, "bc")
+        host.undoSelects = { ins, bound in v.selectionChanged(ins: ins, bound: bound) }
+        v.handle("u")
+        XCTAssertEqual(host.string, "abc")
+        XCTAssertEqual(v.mode, .normal)
+        XCTAssertEqual(model.primary.ins, model.primary.bound)
     }
 
     func testVisual() {

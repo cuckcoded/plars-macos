@@ -255,13 +255,15 @@ final class SmokeTest {
 
         step("multiple carets") { done in
             let tv = self.page.textView
-            let r = (tv.string as NSString).range(of: "one")
+            // “total” is in main.typ three times: select one, then all matches
+            let r = (tv.string as NSString).range(of: "total")
             tv.setSelectedRange(r)
             self.page.runCommand("cursor.select-all-matches")
             let n = self.page.model.carets.count
+            self.snap(self.win.window, "04b-carets")
             self.page.model.clearCarets()
             tv.setSelectedRange(NSRange(location: 0, length: 0))
-            done(n >= 1, "\(n) caret(s) on “one”")
+            done(n == 3, "\(n) caret(s) on “total”")
         }
 
         step("save") { done in
@@ -390,7 +392,7 @@ final class SmokeTest {
         }
 
         step("breakpoints and the debugger", required: false, timeout: 40) { done in
-            self.page.toggleBreakpoint(line: 19)
+            self.page.toggleBreakpoint(line: 18)
             let bps = self.win.allBreakpoints().values.reduce(0) { $0 + $1.count }
             guard self.hasTinymist else { return done(false, "\(bps) breakpoint(s); tinymist not found") }
             self.win.showPanel("debug", toggle: false)
@@ -401,7 +403,7 @@ final class SmokeTest {
                     let status = self.win.debugPanel.statusText
                     let console = self.win.debugPanel.consoleText.replacingOccurrences(of: "\n", with: " ⏎ ").suffix(160)
                     self.win.debugPanel.stop()
-                    self.page.toggleBreakpoint(line: 19)
+                    self.page.toggleBreakpoint(line: 18)
                     self.wait(10, { !self.win.debugPanel.active }) { _ in
                         done(ok && status.hasPrefix("Paused"), "\(bps) breakpoint(s), status “\(status)”, console: \(console)")
                     }
@@ -432,7 +434,7 @@ final class SmokeTest {
                 self.snap(self.win.window, "14-vim")
                 self.win.settings.set("keymap") { $0.keymap = "default" }
                 self.settle(0.3) {
-                    done(deleted && restored && self.page.vim == nil, "x deleted: \(deleted), u restored: \(restored), mode \(mode)")
+                    done(deleted && restored && mode == "normal" && self.page.vim == nil, "x deleted: \(deleted), u restored: \(restored), mode \(mode)")
                 }
             }
         }
@@ -486,11 +488,12 @@ final class SmokeTest {
                     u.showFirstResultForTest()
                     self.settle(5) {
                         self.snap(w, "18-universe-package")
+                        let shown = u.shownPackage
                         u.open(shelf: .local)
                         self.settle(1) {
                             self.snap(w, "19-universe-local")
                             w.close()
-                            done(hits > 0 && u.shownPackage != nil, "\(u.packageCount) packages, \(hits) for “cetz”")
+                            done(hits > 0 && shown != nil, "\(u.packageCount) packages, \(hits) for “cetz”, showed \(shown ?? "no package page")")
                         }
                     }
                 }

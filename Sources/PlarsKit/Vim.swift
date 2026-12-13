@@ -769,12 +769,12 @@ public final class VimEngine {
         case "/", "?":
             startCommand(key, from: .normal)
             return .ok(false)
-        case "u":
-            for _ in 0..<n { model.host?.undo() }
-            setCursor(clampNormal(min(model.primary.ins, model.primary.bound)))
-            return .ok(false)
-        case "<C-r>":
-            for _ in 0..<n { model.host?.redo() }
+        case "u", "<C-r>":
+            // a text view selects what an undo brings back: that is no visual selection
+            settingSelection = true
+            for _ in 0..<n { if key == "u" { model.host?.undo() } else { model.host?.redo() } }
+            settingSelection = false
+            setMode(.normal)
             setCursor(clampNormal(min(model.primary.ins, model.primary.bound)))
             return .ok(false)
         case ".":

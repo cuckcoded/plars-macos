@@ -55,8 +55,8 @@ func prefRow(_ title: String, subtitle: String? = nil, selectable: Bool = false,
         text.append(s)
     }
     let col = vstack(text, spacing: 2)
-    col.setContentHuggingPriority(.init(1), for: .horizontal)
-    let row = hstack([col] + suffix, spacing: 8)
+    // the spacer takes the slack, so the controls sit at the right edge
+    let row = hstack(suffix.isEmpty ? [col] : [col, spacer()] + suffix, spacing: 8)
     row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 10)
     return row
 }
@@ -486,7 +486,7 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
             thumbnail(r.thumbnail) { [weak pic] img in pic?.image = img }
             views.append(pic)
         }
-        views += [text, star]
+        views += [text, spacer(), star]
         let s = hstack(views, spacing: 12, align: .centerY)
         s.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         return s

@@ -32,6 +32,8 @@ void plars_renderer_free(PlarsRenderer *r);
 // {"ok":true,"pages":[{"width","height","hash"}],"warnings":[…]} or {"ok":false,"errors":[…]}
 char *plars_compile(PlarsRenderer *r, const char *root, const char *main, const char *overlay_json);
 PlarsBitmap plars_render(PlarsRenderer *r, size_t page, double pixel_per_pt);
+/* One tile of a page: the width x height pixel rectangle at (x, y) at pixel_per_pt. */
+PlarsBitmap plars_render_region(PlarsRenderer *r, size_t page, double pixel_per_pt, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 char *plars_page_hash(PlarsRenderer *r, size_t page);
 // {"kind":"source","path","line","column"} | {"kind":"url","url"} | {"kind":"spot",…} | {"kind":"none"}
 char *plars_click(PlarsRenderer *r, size_t page, double x, double y);

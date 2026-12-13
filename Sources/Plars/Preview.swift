@@ -172,6 +172,54 @@ private let margin: CGFloat = 16
 private let minZoom = 0.1
 private let maxZoom = 8.0
 
+// Memory: a page is one image only while that image stays reasonable. An A4
+// page at 800% on a Retina screen would be 513 MB, and a long `height: auto`
+// page gigabytes, so bigger pages get a soft image of the whole page plus
+// sharp tiles for the part on or near the screen.
+/// Pixels a page may have and still render as one image (64 MB of RGBA).
+private let wholePageBudget = 16 << 20
+/// Longest side of any image (larger ones exceed what the GPU takes as one texture).
+private let maxImageSide = 8192
+/// Pixels of the soft whole-page image under the tiles.
+private let baseBudget = 4 << 20
+/// Side of a tile, in pixels.
+private let tileSize = 512
+
+/// The render requests still worth doing. The worker checks it before each
+/// render, so requests for pages scrolled away (or for a zoom already left
+/// behind) are dropped instead of piling up.
+private final class WantedKeys: @unchecked Sendable {
+    private var keys = Set<String>()
+    private let lock = NSLock()
+
+    func set(_ k: Set<String>) {
+        lock.lock()
+        keys = k
+        lock.unlock()
+    }
+
+    func contains(_ k: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return keys.contains(k)
+    }
+}
+
+/// One tile of a page too big for one image. Clicks go through to the page.
+private final class TileView: NSView {
+    init(image: CGImage, frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.contents = image
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// Owns the renderer; only touched on its serial queue.
 private final class RenderWorker {
     let queue = DispatchQueue(label: "plars.render", qos: .userInitiated)
@@ -212,7 +260,41 @@ private final class PageSheet: NSView {
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
 
-    func setImage(_ image: CGImage?) { layer?.contents = image }
+    func setImage(_ image: CGImage?) {
+        layer?.contents = image
+        imagePixels = image.map { $0.width * $0.height } ?? 0
+    }
+
+    /// Pixels of the whole-page image (for the smoke test).
+    private(set) var imagePixels = 0
+
+    // Tiles, when the page is too big for one image: by "row,column", with
+    // the page hash each was rendered from, all at `tilePPT`.
+    private var tiles: [String: (view: TileView, hash: String)] = [:]
+    var tilePPT: Double?
+    var tileCount: Int { tiles.count }
+
+    func tileHash(_ key: String) -> String? { tiles[key]?.hash }
+
+    func setTile(_ key: String, hash: String, image: CGImage, frame: NSRect) {
+        tiles[key]?.view.removeFromSuperview()
+        let v = TileView(image: image, frame: frame)
+        // under any flash marks, over the soft whole-page image
+        addSubview(v, positioned: .below, relativeTo: nil)
+        tiles[key] = (v, hash)
+    }
+
+    func dropTiles(except keep: Set<String>) {
+        for (k, t) in tiles where !keep.contains(k) {
+            t.view.removeFromSuperview()
+            tiles[k] = nil
+        }
+    }
+
+    func clearTiles() {
+        dropTiles(except: [])
+        tilePPT = nil
+    }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 
@@ -263,6 +345,7 @@ final class PageView: NSObject {
     private(set) var scale: Double = 1
     private let worker = RenderWorker()
     private var pending = Set<String>()
+    private let wantedKeys = WantedKeys()
     private var updateQueued = false
     private var lastCompile: (String, String, [String: String])?
     private var compiling = false
@@ -416,6 +499,8 @@ final class PageView: NSObject {
         while slots.count > pages.count { slots.removeLast().removeFromSuperview() }
         for (i, info) in pages.enumerated() {
             if i < slots.count {
+                // tiles are placed for the page's size
+                if slots[i].info.width != info.width || slots[i].info.height != info.height { slots[i].clearTiles() }
                 slots[i].info = info
             } else {
                 let s = PageSheet(info: info)
@@ -509,6 +594,27 @@ final class PageView: NSObject {
         }
     }
 
+    /// The resolution of a page's one image: the full one if it fits the
+    /// budget, else a lower one (the soft image under the tiles).
+    private func imagePixelPerPt(_ info: PageInfo, _ ppt: Double) -> Double {
+        let pixels = max(1, info.width * ppt) * max(1, info.height * ppt)
+        let side = max(info.width, info.height) * ppt
+        if pixels <= Double(wholePageBudget), side <= Double(maxImageSide) { return ppt }
+        var f = min(1, (Double(baseBudget) / pixels).squareRoot())
+        if side * f > Double(maxImageSide) { f = Double(maxImageSide) / side }
+        return ppt * f
+    }
+
+    private enum Request {
+        case page(Int, Double, String)
+        case tile(Int, Double, row: Int, col: Int, String)
+        var key: String {
+            switch self {
+            case let .page(_, _, k), let .tile(_, _, _, _, k): return k
+            }
+        }
+    }
+
     /// Request images for the pages near the screen; drop far-away ones.
     private func update() {
         if let spot = revealSpot {
@@ -519,29 +625,102 @@ final class PageView: NSObject {
         let height = visible.height
         guard height > 0, view.window != nil else { return }
         let ppt = pixelPerPt
-        var wanted: [Int] = []
+        var wanted: [Request] = []
+        var keys = Set<String>()
         for (i, s) in slots.enumerated() {
             let top = s.frame.minY - visible.minY, bottom = s.frame.maxY - visible.minY
-            if bottom > -height && top < 2 * height {
-                if s.shown?.0 != s.info.hash || s.shown?.1 != ppt { wanted.append(i) }
-            } else if (bottom < -3 * height || top > 4 * height) && s.shown != nil {
-                s.setImage(nil)
-                s.shown = nil
+            if bottom < -3 * height || top > 4 * height {
+                if s.shown != nil {
+                    s.setImage(nil)
+                    s.shown = nil
+                }
+                s.clearTiles()
+                continue
             }
+            guard bottom > -height && top < 2 * height else { continue }
+            let imagePPT = imagePixelPerPt(s.info, ppt)
+            let key = "\(i)@\(imagePPT)"
+            keys.insert(key)
+            if s.shown?.0 != s.info.hash || s.shown?.1 != imagePPT { wanted.append(.page(i, imagePPT, key)) }
+            guard imagePPT < ppt else {
+                s.clearTiles()
+                continue
+            }
+            // sharp tiles over the part of the page near the screen
+            if s.tilePPT != ppt {
+                s.clearTiles()
+                s.tilePPT = ppt
+            }
+            let pxw = Int((s.info.width * ppt).rounded()), pxh = Int((s.info.height * ppt).rounded())
+            let near = visible.insetBy(dx: -visible.width / 2, dy: -height / 2).intersection(s.frame)
+            var keep = Set<String>()
+            if !near.isNull, near.width > 0, near.height > 0, s.frame.width > 0, s.frame.height > 0, pxw > 0, pxh > 0 {
+                // from the sheet's points to the page's pixels
+                let sx = Double(pxw) / Double(s.frame.width), sy = Double(pxh) / Double(s.frame.height)
+                let local = near.offsetBy(dx: -s.frame.minX, dy: -s.frame.minY)
+                let c0 = max(0, Int(Double(local.minX) * sx) / tileSize)
+                let c1 = min((pxw - 1) / tileSize, Int(Double(local.maxX) * sx) / tileSize)
+                let r0 = max(0, Int(Double(local.minY) * sy) / tileSize)
+                let r1 = min((pxh - 1) / tileSize, Int(Double(local.maxY) * sy) / tileSize)
+                if c0 <= c1, r0 <= r1 {
+                    for r in r0...r1 {
+                        for c in c0...c1 {
+                            let tk = "\(r),\(c)"
+                            keep.insert(tk)
+                            let key = "\(i)@\(ppt)#\(tk)"
+                            keys.insert(key)
+                            if s.tileHash(tk) != s.info.hash { wanted.append(.tile(i, ppt, row: r, col: c, key)) }
+                        }
+                    }
+                }
+            }
+            s.dropTiles(except: keep)
         }
+        wantedKeys.set(keys)
         let gen = generation
-        for page in wanted {
-            let key = "\(page)@\(ppt)"
-            if pending.insert(key).inserted {
-                worker.with({ r -> (Bitmap?, String) in (r.render(page: page, pixelPerPt: ppt), r.pageHash(page)) }) { [weak self] result in
+        let still = wantedKeys
+        for req in wanted where pending.insert(req.key).inserted {
+            switch req {
+            case let .page(page, p, key):
+                worker.with({ r -> (Bitmap?, String) in
+                    guard still.contains(key) else { return (nil, "") }
+                    return (r.render(page: page, pixelPerPt: p), r.pageHash(page))
+                }) { [weak self] result in
                     guard let self else { return }
                     self.pending.remove(key)
                     guard gen == self.generation, page < self.slots.count, let bitmap = result.0 else { return }
                     let slot = self.slots[page]
                     // outdated?
-                    guard slot.info.hash == result.1, ppt == self.pixelPerPt, let image = cgImage(bitmap) else { return }
+                    guard slot.info.hash == result.1, p == self.imagePixelPerPt(slot.info, self.pixelPerPt),
+                          let image = cgImage(bitmap) else { return }
                     slot.setImage(image)
-                    slot.shown = (result.1, ppt)
+                    slot.shown = (result.1, p)
+                }
+            case let .tile(page, p, row, col, key):
+                guard page < slots.count else { continue }
+                let info = slots[page].info
+                let pxw = Int((info.width * p).rounded()), pxh = Int((info.height * p).rounded())
+                let x = col * tileSize, y = row * tileSize
+                let w = min(tileSize, pxw - x), h = min(tileSize, pxh - y)
+                guard w > 0, h > 0 else {
+                    pending.remove(key)
+                    continue
+                }
+                worker.with({ r -> (Bitmap?, String) in
+                    guard still.contains(key) else { return (nil, "") }
+                    return (r.renderRegion(page: page, pixelPerPt: p, x: x, y: y, width: w, height: h), r.pageHash(page))
+                }) { [weak self] result in
+                    guard let self else { return }
+                    self.pending.remove(key)
+                    guard gen == self.generation, page < self.slots.count, let bitmap = result.0 else { return }
+                    let slot = self.slots[page]
+                    guard slot.info.hash == result.1, slot.tilePPT == p, p == self.pixelPerPt,
+                          let image = cgImage(bitmap) else { return }
+                    // placed by fractions of the sheet, so the tiles cover it exactly
+                    let b = slot.bounds
+                    let fx = b.width / CGFloat(pxw), fy = b.height / CGFloat(pxh)
+                    let frame = NSRect(x: CGFloat(x) * fx, y: CGFloat(y) * fy, width: CGFloat(w) * fx, height: CGFloat(h) * fy)
+                    slot.setTile("\(row),\(col)", hash: result.1, image: image, frame: frame)
                 }
             }
         }
@@ -596,6 +775,8 @@ final class PageView: NSObject {
     // for the smoke test
     var pageCount: Int { slots.count }
     var renderedCount: Int { slots.filter { $0.shown != nil }.count }
+    var tileCount: Int { slots.reduce(0) { $0 + $1.tileCount } }
+    var largestImagePixels: Int { slots.map(\.imagePixels).max() ?? 0 }
     var errorText: String? { errorBar.isHidden ? nil : errorLabel.stringValue }
     var zoomTitle: String { zoomButton.title }
     func zoomForTest(_ factor: Double?) { if let f = factor { zoom(by: f) } else { setZoom(nil) } }

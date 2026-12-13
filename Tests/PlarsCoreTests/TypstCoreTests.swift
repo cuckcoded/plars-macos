@@ -19,6 +19,14 @@ final class TypstCoreTests: XCTestCase {
         XCTAssertEqual(bmp.width, 400)
         XCTAssertEqual(bmp.rgba.count, 400 * 200 * 4)
         XCTAssertNil(r.render(page: 5, pixelPerPt: 1))
+        // a tile is the same pixels as that part of the whole page
+        let tile = try XCTUnwrap(r.renderRegion(page: 0, pixelPerPt: 2, x: 100, y: 50, width: 64, height: 32))
+        XCTAssertEqual(tile.width, 64)
+        XCTAssertEqual(tile.rgba.count, 64 * 32 * 4)
+        let row = 60, offset = ((row - 50) * 64) * 4, whole = (row * 400 + 100) * 4
+        XCTAssertEqual(tile.rgba[offset..<offset + 64 * 4], bmp.rgba[whole..<whole + 64 * 4])
+        XCTAssertNil(r.renderRegion(page: 0, pixelPerPt: 2, x: -1, y: 0, width: 10, height: 10))
+        XCTAssertNil(r.renderRegion(page: 0, pixelPerPt: 2, x: 0, y: 0, width: 0, height: 10))
 
         let spots = r.cursor(path: main, line: 1, column: 2)
         XCTAssertFalse(spots.isEmpty)

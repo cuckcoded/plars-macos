@@ -42,10 +42,10 @@ public enum TypstCore {
         take(plars_symbol_snippet(text, max(0, offset), name, glyph))
     }
 
-    /// Fetches a template and copies its template folder to `dest` (`typst init`). Blocks.
     /// Markdown (a package README) as HTML.
     public static func markdownHTML(_ text: String) -> String { take(plars_markdown_html(text)) }
 
+    /// Fetches a template and copies its template folder to `dest` (`typst init`). Blocks.
     public static func initTemplate(spec: String, dest: String) -> Result<Void, CoreError> {
         let r = json(plars_init_template(spec, dest))
         return r["ok"].bool == true ? .success(()) : .failure(CoreError(message: r["error"].string ?? "Couldn’t create the project"))
@@ -147,12 +147,28 @@ public final class Renderer {
     }
 
     /// Rasterizes page `page` (0-based) of the last good document.
+    /// The image may be smaller than asked for if that would be enormous
+    /// (see `MAX_PIXELS` in render.rs); `width`/`height` say what it is.
     public func render(page: Int, pixelPerPt: Double) -> Bitmap? {
-        let b = plars_render(raw, page, pixelPerPt)
-        guard let data = b.data, b.len > 0 else { return nil }
-        let bitmap = Bitmap(width: Int(b.width), height: Int(b.height), rgba: Data(bytes: data, count: b.len))
-        plars_bitmap_free(b)
-        return bitmap
+        Renderer.bitmap(plars_render(raw, page, pixelPerPt))
+    }
+
+    /// The `width`×`height` pixel rectangle at (`x`, `y`) of page `page` at
+    /// `pixelPerPt`: one tile of a page too big to render whole.
+    public func renderRegion(page: Int, pixelPerPt: Double, x: Int, y: Int, width: Int, height: Int) -> Bitmap? {
+        guard x >= 0, y >= 0, width > 0, height > 0, let ux = UInt32(exactly: x), let uy = UInt32(exactly: y),
+              let uw = UInt32(exactly: width), let uh = UInt32(exactly: height) else { return nil }
+        return Renderer.bitmap(plars_render_region(raw, page, pixelPerPt, ux, uy, uw, uh))
+    }
+
+    /// Wraps Rust's buffer without copying it; it is freed with the Data.
+    private static func bitmap(_ b: PlarsBitmap) -> Bitmap? {
+        guard let data = b.data, b.len > 0 else {
+            plars_bitmap_free(b)
+            return nil
+        }
+        let rgba = Data(bytesNoCopy: data, count: b.len, deallocator: .custom { _, _ in plars_bitmap_free(b) })
+        return Bitmap(width: Int(b.width), height: Int(b.height), rgba: rgba)
     }
 
     public func pageHash(_ page: Int) -> String { TypstCore.take(plars_page_hash(raw, page)) }

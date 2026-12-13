@@ -75,10 +75,22 @@ impl PlarsBitmap {
     }
 }
 
+impl PlarsBitmap {
+    /// Hands `rgba` over to C. It travels as a boxed slice, whose allocation
+    /// is exactly `len` bytes, so `plars_bitmap_free` frees it with the size
+    /// it was allocated with.
+    fn new(width: u32, height: u32, rgba: Vec<u8>) -> PlarsBitmap {
+        let boxed: Box<[u8]> = rgba.into_boxed_slice();
+        let len = boxed.len();
+        let data = Box::into_raw(boxed) as *mut u8;
+        PlarsBitmap { data, len, width, height }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn plars_bitmap_free(b: PlarsBitmap) {
     if !b.data.is_null() {
-        unsafe { drop(Vec::from_raw_parts(b.data, b.len, b.len)) };
+        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(b.data, b.len))) };
     }
 }
 
@@ -120,13 +132,18 @@ pub extern "C" fn plars_compile(r: *mut Renderer, root: *const c_char, main: *co
 pub extern "C" fn plars_render(r: *mut Renderer, page: usize, pixel_per_pt: f64) -> PlarsBitmap {
     let Some(r) = (unsafe { r.as_ref() }) else { return PlarsBitmap::empty() };
     match catch_unwind(AssertUnwindSafe(|| r.render(page, pixel_per_pt))) {
-        Ok(Some((width, height, mut rgba))) => {
-            rgba.shrink_to_fit();
-            let len = rgba.len();
-            let data = rgba.as_mut_ptr();
-            std::mem::forget(rgba);
-            PlarsBitmap { data, len, width, height }
-        }
+        Ok(Some((width, height, rgba))) => PlarsBitmap::new(width, height, rgba),
+        _ => PlarsBitmap::empty(),
+    }
+}
+
+/// Rasterizes the `width`×`height` pixel rectangle at (`x`, `y`) of page
+/// `page` at `pixel_per_pt`: one tile of a page too big to render whole.
+#[no_mangle]
+pub extern "C" fn plars_render_region(r: *mut Renderer, page: usize, pixel_per_pt: f64, x: u32, y: u32, width: u32, height: u32) -> PlarsBitmap {
+    let Some(r) = (unsafe { r.as_ref() }) else { return PlarsBitmap::empty() };
+    match catch_unwind(AssertUnwindSafe(|| r.render_region(page, pixel_per_pt, x, y, width, height))) {
+        Ok(Some((width, height, rgba))) => PlarsBitmap::new(width, height, rgba),
         _ => PlarsBitmap::empty(),
     }
 }
@@ -135,7 +152,7 @@ pub extern "C" fn plars_render(r: *mut Renderer, page: usize, pixel_per_pt: f64)
 #[no_mangle]
 pub extern "C" fn plars_page_hash(r: *mut Renderer, page: usize) -> *mut c_char {
     let Some(r) = (unsafe { r.as_ref() }) else { return out(String::new()) };
-    out(r.page_hash(page).unwrap_or_default())
+    out(catch_unwind(AssertUnwindSafe(|| r.page_hash(page))).ok().flatten().unwrap_or_default())
 }
 
 /// Where a click at (`x`, `y`) pt on `page` leads: `{"kind":"source","path","line","column"}`
@@ -235,8 +252,11 @@ pub extern "C" fn plars_check_spec(spec: *const c_char) -> *mut c_char {
 /// The Typst version this was built with.
 #[no_mangle]
 pub extern "C" fn plars_typst_version() -> *mut c_char {
-    out("0.15.1".into())
+    out(TYPST_VERSION.into())
 }
+
+/// The version of the `typst` crate in Cargo.lock (see build.rs).
+pub const TYPST_VERSION: &str = env!("PLARS_TYPST_VERSION");
 
 /// Byte offset of UTF-16 offset `units` in `text` (clamped, on a char boundary).
 pub fn utf16_to_byte(text: &str, units: usize) -> usize {
@@ -257,4 +277,28 @@ pub fn utf16_len(text: &str) -> usize {
 
 pub(crate) fn rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typst_version_comes_from_the_lockfile() {
+        assert!(TYPST_VERSION.starts_with("0."), "{TYPST_VERSION}");
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock")).unwrap();
+        assert!(lock.contains(&format!("name = \"typst\"\nversion = \"{TYPST_VERSION}\"")));
+    }
+
+    #[test]
+    fn bitmaps_round_trip() {
+        // spare capacity must not matter: the buffer is freed with the size it had
+        let mut v = Vec::with_capacity(4096);
+        v.extend_from_slice(&[1u8; 400]);
+        let b = PlarsBitmap::new(10, 10, v);
+        assert_eq!(b.len, 400);
+        assert_eq!(unsafe { *b.data.add(399) }, 1);
+        plars_bitmap_free(b);
+        plars_bitmap_free(PlarsBitmap::empty());
+    }
 }

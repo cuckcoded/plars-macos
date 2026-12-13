@@ -15,12 +15,13 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use typst::diag::{FileResult, Severity, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Duration};
+use typst::foundations::{Bytes, Content, Datetime, Duration, Smart};
 use typst::introspection::PagedPosition;
-use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
-use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::layout::{Abs, Frame, FrameItem, Point, Sides, Size, Transform};
+use typst::syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::{hash128, LazyHash, Scalar};
+use typst::visualize::{Geometry, Paint};
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_ide::{IdeWorld, Jump};
 use typst_kit::datetime::Time;
@@ -28,9 +29,21 @@ use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::{FileLoader, FileStore, FsRoot, SystemFiles};
 use typst_kit::fonts::FontStore;
 use typst_kit::packages::SystemPackages;
-use typst_layout::PagedDocument;
+use typst_layout::{Page, PagedDocument};
 
 use crate::{rel, utf16_len, utf16_to_byte, USER_AGENT};
+
+/// The most pixels one bitmap may have (256 MB of RGBA). The preview never
+/// asks for this much (it tiles big pages); this keeps a mistake from
+/// allocating gigabytes, which aborts the process when it fails.
+pub const MAX_PIXELS: usize = 64 << 20;
+
+/// `pixel_per_pt`, lowered if needed so a `w`×`h` pt page stays within [`MAX_PIXELS`].
+fn capped_ppt(pixel_per_pt: f64, w: f64, h: f64) -> f64 {
+    let ppt = if pixel_per_pt.is_finite() { pixel_per_pt.clamp(0.05, 32.0) } else { 1.0 };
+    let pixels = (w * ppt).max(1.0) * (h * ppt).max(1.0);
+    if pixels <= MAX_PIXELS as f64 { ppt } else { (ppt * (MAX_PIXELS as f64 / pixels).sqrt() * 0.999).max(0.01) }
+}
 
 pub struct Renderer {
     world: Option<PlarsWorld>,
@@ -57,6 +70,10 @@ impl Renderer {
     }
 
     pub fn compile(&mut self, root: PathBuf, main: &Path, overlay: HashMap<PathBuf, String>) -> Value {
+        // a buffer opened through a symlink still overrides the file Typst reads
+        let overlay: HashMap<PathBuf, String> = overlay.into_iter()
+            .map(|(k, v)| (std::fs::canonicalize(&k).unwrap_or(k), v))
+            .collect();
         let Some(main_id) = file_id(&root, main) else {
             return json!({ "ok": false, "errors": [format!("{} is outside the project folder", main.display())] });
         };
@@ -102,15 +119,53 @@ impl Renderer {
         Some(format!("{:032x}", hash128(p)))
     }
 
-    /// Premultiplied RGBA of `page` at `pixel_per_pt`.
+    /// Premultiplied RGBA of `page` at `pixel_per_pt`, or at less if that
+    /// would exceed [`MAX_PIXELS`] (the image is then simply softer).
     pub fn render(&self, page: usize, pixel_per_pt: f64) -> Option<(u32, u32, Vec<u8>)> {
         let p = self.doc.as_ref()?.pages().get(page)?;
+        let (w, h) = (p.frame.width().to_pt(), p.frame.height().to_pt());
+        let ppt = capped_ppt(pixel_per_pt, w, h);
         let pixmap = typst_render::render(p, &typst_render::RenderOptions {
-            pixel_per_pt: Scalar::new(pixel_per_pt.clamp(0.05, 32.0)),
+            pixel_per_pt: Scalar::new(ppt),
             render_bleed: false,
         });
         let (width, height) = (pixmap.width(), pixmap.height());
         Some((width, height, pixmap.take()))
+    }
+
+    /// Premultiplied RGBA of the `width`×`height` pixel rectangle at (`x`, `y`)
+    /// of `page` rendered at `pixel_per_pt`: a tile of a page too big to
+    /// render whole. The page is drawn shifted into a page of the tile's size,
+    /// so tiles line up pixel for pixel with a whole-page render.
+    pub fn render_region(&self, page: usize, pixel_per_pt: f64, x: u32, y: u32, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let p = self.doc.as_ref()?.pages().get(page)?;
+        if width == 0 || height == 0 || (width as u64) * (height as u64) > MAX_PIXELS as u64 || !pixel_per_pt.is_finite() {
+            return None;
+        }
+        let ppt = pixel_per_pt.clamp(0.05, 32.0);
+        let origin = Point::new(Abs::pt(-(x as f64) / ppt), Abs::pt(-(y as f64) / ppt));
+        let mut frame = Frame::hard(Size::new(Abs::pt(width as f64 / ppt), Abs::pt(height as f64 / ppt)));
+        // a solid fill covers the tile as it covers the page; a gradient or
+        // tiling is laid out over the whole page, so draw it at page size
+        let fill = match p.fill_or_white() {
+            Some(paint @ Paint::Solid(_)) => Some(paint),
+            Some(paint) => {
+                frame.push(origin, FrameItem::Shape(Geometry::Rect(p.frame.size()).filled(paint), Span::detached()));
+                None
+            }
+            None => None,
+        };
+        frame.push_frame(origin, p.frame.clone());
+        let tile = Page {
+            frame,
+            bleed: Sides::default(),
+            fill: Smart::Custom(fill),
+            numbering: None,
+            supplement: Content::empty(),
+            number: p.number,
+        };
+        let pixmap = typst_render::render(&tile, &typst_render::RenderOptions { pixel_per_pt: Scalar::new(ppt), render_bleed: false });
+        Some((pixmap.width(), pixmap.height(), pixmap.take()))
     }
 
     pub fn click(&self, page: usize, x: f64, y: f64) -> Value {
@@ -212,8 +267,12 @@ struct Loader {
 impl FileLoader for Loader {
     fn load(&self, id: FileId) -> FileResult<Bytes> {
         if id.root() == &VirtualRoot::Project {
-            if let Some(text) = self.system.resolve(id).ok().and_then(|p| self.overlay.get(&p)) {
-                return Ok(Bytes::from_string(text.clone()));
+            if let Ok(p) = self.system.resolve(id) {
+                // the keys are canonical; so is the path once symlinks are resolved
+                let text = self.overlay.get(&p).or_else(|| std::fs::canonicalize(&p).ok().and_then(|c| self.overlay.get(&c)));
+                if let Some(text) = text {
+                    return Ok(Bytes::from_string(text.clone()));
+                }
             }
         }
         self.system.load(id)
@@ -329,6 +388,66 @@ mod tests {
         let jump = r.click(0, x, y);
         assert_eq!(jump["kind"], json!("source"), "{jump}");
         assert_eq!(jump["line"], json!(1));
+    }
+
+    #[test]
+    fn tiles_match_the_whole_page() {
+        // text, a shape and a gradient background, which is laid out over the whole page
+        let dir = project("tiles", &[("main.typ", "#set page(width: 120pt, height: 90pt, fill: gradient.linear(red, blue))\n= Title\nSome *text* here.\n#rect(width: 60%, fill: green)")]);
+        let mut r = Renderer::new();
+        assert_eq!(r.compile(dir.clone(), &dir.join("main.typ"), HashMap::new())["ok"], json!(true));
+        let ppt = 3.0;
+        let (w, h, whole) = r.render(0, ppt).unwrap();
+        assert_eq!((w, h), (360, 270));
+        let (cut_x, cut_y) = (157u32, 101u32);
+        let mut worst = 0u8;
+        let mut differing = 0usize;
+        for (x, y, tw, th) in [(0, 0, cut_x, cut_y), (cut_x, 0, w - cut_x, cut_y), (0, cut_y, cut_x, h - cut_y), (cut_x, cut_y, w - cut_x, h - cut_y)] {
+            let (rw, rh, tile) = r.render_region(0, ppt, x, y, tw, th).unwrap();
+            assert_eq!((rw, rh), (tw, th));
+            for ty in 0..th {
+                for tx in 0..tw {
+                    for c in 0..4 {
+                        let a = tile[((ty * tw + tx) * 4 + c) as usize];
+                        let b = whole[(((y + ty) * w + x + tx) * 4 + c) as usize];
+                        let d = a.abs_diff(b);
+                        worst = worst.max(d);
+                        if d > 2 { differing += 1; }
+                    }
+                }
+            }
+        }
+        assert!(differing * 1000 < (w * h * 4) as usize, "{differing} channels differ by more than 2 (worst {worst})");
+    }
+
+    #[test]
+    fn huge_renders_are_capped() {
+        let dir = project("huge", &[("main.typ", "#set page(width: 595pt, height: 20000pt)\nTall")]);
+        let mut r = Renderer::new();
+        assert_eq!(r.compile(dir.clone(), &dir.join("main.typ"), HashMap::new())["ok"], json!(true));
+        // 16 px/pt would be 12 GB of RGBA
+        let (w, h, rgba) = r.render(0, 16.0).unwrap();
+        assert!((w as usize) * (h as usize) <= MAX_PIXELS, "{w}x{h}");
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        assert!(h > w * 30, "keeps the aspect ratio: {w}x{h}");
+        // a tile is small whatever the zoom; nonsense sizes are refused
+        assert_eq!(r.render_region(0, 16.0, 0, 300_000, 512, 512).map(|t| (t.0, t.1)), Some((512, 512)));
+        assert!(r.render_region(0, 16.0, 0, 0, 0, 10).is_none());
+        assert!(r.render_region(0, 16.0, 0, 0, 100_000, 100_000).is_none());
+        assert!(r.render_region(0, f64::NAN, 0, 0, 10, 10).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlay_applies_through_a_symlinked_path() {
+        let dir = project("link", &[("main.typ", "#include \"real.typ\""), ("real.typ", "on disk")]);
+        std::os::unix::fs::symlink(dir.join("real.typ"), dir.join("alias.typ")).unwrap();
+        let mut r = Renderer::new();
+        let mut overlay = HashMap::new();
+        // the editor opened the file by its other name, and has unsaved text in it
+        overlay.insert(dir.join("alias.typ"), "#nope()".to_string());
+        let res = r.compile(dir.clone(), &dir.join("main.typ"), overlay);
+        assert_eq!(res["ok"], json!(false), "the unsaved buffer was used: {res}");
     }
 
     #[test]

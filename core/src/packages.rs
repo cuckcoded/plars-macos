@@ -1,7 +1,7 @@
 //! Typst packages: fetching them into the package cache and creating a
 //! project from a template, as `typst init` does.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use typst::syntax::package::{PackageSpec, VersionlessPackageSpec};
 use typst_kit::downloader::SystemDownloader;
@@ -43,7 +43,27 @@ pub fn init_template(spec: &str, dest: &Path) -> Result<(), String> {
     let manifest: toml::Table = manifest.parse().map_err(|e: toml::de::Error| e.to_string())?;
     let dir = manifest.get("template").and_then(|t| t.get("path")).and_then(|p| p.as_str())
         .ok_or_else(|| format!("{spec} is not a template"))?;
-    copy_all(&root.path().join(dir), dest).map_err(|e| e.to_string())
+    copy_all(&template_dir(root.path(), dir)?, dest).map_err(|e| e.to_string())
+}
+
+/// The template folder `path` (from the package's typst.toml) of the package
+/// at `root`. A package is third-party code: its manifest must not make
+/// "create a project" copy some other folder of the user's (an absolute
+/// path, `..`, or a symlink out of the package) into the new project.
+fn template_dir(root: &Path, path: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(path);
+    if rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(format!("The template folder “{path}” is outside the package"));
+    }
+    let real_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let real = root.join(rel).canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    if !real.starts_with(&real_root) {
+        return Err(format!("The template folder “{path}” is outside the package"));
+    }
+    if !real.is_dir() {
+        return Err(format!("The template folder “{path}” isn’t a folder"));
+    }
+    Ok(real)
 }
 
 /// Typst's package cache (`@preview`, downloaded) and data folder (`@local` and other namespaces).
@@ -94,6 +114,25 @@ mod tests {
         copy_all(&base.join("a"), &base.join("b")).unwrap();
         assert_eq!(std::fs::read_to_string(base.join("b/sub/b.typ")).unwrap(), "y");
         assert!(copy_all(&base.join("a"), &base.join("b")).is_err());
+    }
+
+    #[test]
+    fn template_folder_stays_inside_the_package() {
+        let base = std::env::temp_dir().join(format!("plars-core-tpl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("pkg/template/sub")).unwrap();
+        std::fs::create_dir_all(base.join("secret")).unwrap();
+        let pkg = base.join("pkg");
+        assert!(template_dir(&pkg, "template").unwrap().ends_with("pkg/template"));
+        assert!(template_dir(&pkg, "./template/sub").is_ok());
+        for bad in ["../secret", "/etc", "template/../../secret", "missing"] {
+            assert!(template_dir(&pkg, bad).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("secret"), pkg.join("escape")).unwrap();
+            assert!(template_dir(&pkg, "escape").is_err());
+        }
     }
 
     #[test]

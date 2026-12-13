@@ -210,6 +210,22 @@ final class SmokeTest {
             }
         }
 
+        step("preview tiles a page zoomed to 800%", timeout: 60) { done in
+            let p = self.win.preview.pages
+            p.zoomForTest(100) // clamped to the largest zoom
+            self.wait(40, { p.zoomTitle == "800%" && p.tileCount > 0 }) { tiled in
+                self.settle(1.0) {
+                    self.snap(self.win.window, "02b-preview-800")
+                    let tiles = p.tileCount, largest = p.largestImagePixels
+                    p.zoomForTest(nil)
+                    self.wait(20, { p.zoomTitle == "Fit" && p.tileCount == 0 && p.renderedCount > 0 }) { back in
+                        // no one image over the whole-page budget (16 Mpx)
+                        done(tiled && back && largest <= 16 << 20, "\(tiles) tiles at 800%, largest image \(largest) px, back to Fit: \(back)")
+                    }
+                }
+            }
+        }
+
         step("typing, undo and redo") { done in
             self.insertAtEnd("\nAdded by the smoke test.")
             let typed = self.page.string.hasSuffix("Added by the smoke test.") && self.page.isModified

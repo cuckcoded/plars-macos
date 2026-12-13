@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        for w in windows { w.shutdown() }
+        for w in windows { w.shutdown(quitting: true) }
         settings.save()
     }
 

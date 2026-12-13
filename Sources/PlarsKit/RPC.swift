@@ -179,6 +179,16 @@ public final class Transport: @unchecked Sendable {
         // a write blocked on a full pipe fails once the child is gone, so the close above can run
         if process.isRunning { process.terminate() }
     }
+
+    /// For quitting, when a delayed `kill` would never run: close the child's
+    /// input, give it up to `seconds` to exit on its own, then terminate it.
+    /// Blocks the calling thread for at most about that long.
+    public func finish(within seconds: Double) {
+        closeInput()
+        let deadline = Date().addingTimeInterval(seconds)
+        while process.isRunning && Date() < deadline { usleep(10_000) }
+        if process.isRunning { process.terminate() }
+    }
 }
 
 /// The environment for child processes: GUI apps on macOS start with a

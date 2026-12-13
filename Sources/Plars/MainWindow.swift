@@ -1005,11 +1005,13 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
         (NSApp.delegate as? AppDelegate)?.windowClosed(self)
     }
 
-    func shutdown() {
-        debugPanel.stop()
+    /// Stop tinymist and the debugger. `quitting` waits (briefly) for them to
+    /// exit, since nothing scheduled for later runs once the app quits.
+    func shutdown(quitting: Bool = false) {
+        debugPanel.stop(waiting: quitting)
         if let l = lsp {
             killPreview(with: l)
-            l.stop()
+            l.stop(waiting: quitting)
             lsp = nil
         }
         for p in pages {

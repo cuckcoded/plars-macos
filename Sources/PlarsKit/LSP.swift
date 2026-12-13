@@ -102,7 +102,10 @@ public final class LSPClient {
 
     public var processIdentifier: Int32 { transport.processIdentifier }
 
-    public func stop() {
+    /// Ask tinymist to exit; it is killed if it hasn't after 0.3 s. When
+    /// quitting, `waiting` makes this wait for that here, since a delayed
+    /// kill would never run.
+    public func stop(waiting: Bool = false) {
         if ready {
             rawRequest("shutdown", .null, nil)
             rawNotify("exit", .null)
@@ -110,6 +113,10 @@ public final class LSPClient {
         stopped = true
         finish("language server stopped")
         let t = transport
+        if waiting {
+            t.finish(within: 0.3)
+            return
+        }
         t.closeInput() // after the messages above: tinymist sees EOF and exits
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { t.kill() }
     }
@@ -264,6 +271,9 @@ public final class DAPClient {
     }
 
     public func kill() { transport.kill() }
+
+    /// For quitting: let the adapter exit on its own for up to `seconds`, then kill it.
+    public func finish(within seconds: Double) { transport.finish(within: seconds) }
 
     /// tinymist rejects `{}` for argument-less requests (configurationDone,
     /// threads), so `.null` omits the `arguments` field entirely.

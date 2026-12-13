@@ -71,6 +71,26 @@ final class RPCTests: XCTestCase {
         t.kill()
         t.waitForWrites()
     }
+
+    /// At quit: a child that exits when its input closes is left to do so...
+    func testFinishLetsTheChildExit() throws {
+        let t = try Transport(argv: ["/bin/sh", "-c", "cat >/dev/null"], cwd: "/")
+        let start = Date()
+        t.finish(within: 5)
+        XCTAssertFalse(t.isRunning)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
+    }
+
+    /// ...and one that doesn't is terminated once the time is up.
+    func testFinishTerminatesAStuckChild() throws {
+        let t = try Transport(argv: ["/bin/sh", "-c", "exec sleep 30"], cwd: "/")
+        let start = Date()
+        t.finish(within: 0.2)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        let deadline = Date().addingTimeInterval(5)
+        while t.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertFalse(t.isRunning)
+    }
 }
 
 extension Array {

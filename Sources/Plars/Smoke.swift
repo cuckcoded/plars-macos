@@ -92,7 +92,7 @@ final class SmokeTest {
         ]
         try? report.serialized(pretty: true).write(toFile: Paths.join(out, "report.json"), atomically: true, encoding: .utf8)
         print("smoke: \(results.count) checks, \(failed.count) required failed\(failed.isEmpty ? "" : ": " + failed.joined(separator: ", "))")
-        for w in app?.windows ?? [] { w.shutdown() }
+        for w in app?.windows ?? [] { w.shutdown(quitting: true) }
         exit(failed.isEmpty ? 0 : 1)
     }
 

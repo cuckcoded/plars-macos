@@ -256,11 +256,14 @@ final class DebugPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
     }
 
-    func stop() {
+    /// End the session. When quitting, `waiting` ends it here and now, since
+    /// the reply to "disconnect" (and a delayed kill) would never come.
+    func stop(waiting: Bool = false) {
         guard let dap, dap.alive else { return }
         dap.request("disconnect", ["terminateDebuggee": true]) { _, _, _ in
             after(0.3) { dap.kill() }
         }
+        if waiting { dap.finish(within: 0.3) }
     }
 
     private func onExit() {

@@ -51,6 +51,7 @@ public enum Git {
     public struct GitError: Error, CustomStringConvertible {
         public let message: String
         public var description: String { message }
+        public init(message: String) { self.message = message }
     }
 
     /// The repository's top folder, if `dir` is in one.

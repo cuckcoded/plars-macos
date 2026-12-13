@@ -188,7 +188,7 @@ final class GitPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         left.alignment = .leading
         left.spacing = 6
         left.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        for v in [head, remote, msgScroll, commitButton, status, changesScroll] {
+        for v in [head, remote, msgScroll, commitButton!, status, changesScroll] as [NSView] {
             v.widthAnchor.constraint(equalTo: left.widthAnchor, constant: -16).isActive = true
         }
         changesScroll.setContentHuggingPriority(.init(1), for: .vertical)

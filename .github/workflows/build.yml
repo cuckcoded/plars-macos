@@ -58,6 +58,16 @@ jobs:
             core/target
           key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**') }}
 
+      # every compile error of the app at once (swift build stops at the first file's)
+      - name: Type-check the app
+        run: |
+          swift build --target PlarsCore
+          BIN="$(swift build --show-bin-path)"
+          xcrun swiftc -typecheck -module-name Plars -swift-version 5 \
+            -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macos13.0" \
+            -I "$BIN/Modules" -I "$BIN" -I Sources/CPlarsCore \
+            Sources/Plars/*.swift 2>&1 | grep -E "error:" | sort -u | head -400 || true
+
       - name: Swift tests
         run: swift test
 

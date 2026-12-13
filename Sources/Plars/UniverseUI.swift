@@ -108,7 +108,7 @@ private func thumbnail(_ file: String, done: @escaping (NSImage) -> Void) {
 // MARK: - the window
 
 final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, WKNavigationDelegate {
-    private weak var owner: MainWindow?
+    private weak var host: MainWindow?
     private let settings = Settings.shared
     private var packages: [Universe.Package] = []
     private var shown: [Universe.Package] = []
@@ -140,7 +140,7 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
     private var newProject: NewProjectSheet?
 
     init(owner: MainWindow) {
-        self.owner = owner
+        self.host = owner
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760), styleMask: [.titled, .closable, .resizable, .miniaturizable],
                          backing: .buffered, defer: false)
         w.title = "Typst Universe"
@@ -157,7 +157,7 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
 
     func windowWillClose(_ notification: Notification) {
         newProject?.window?.close()
-        owner?.universeClosed()
+        host?.universeClosed()
     }
 
     private func build() {
@@ -425,9 +425,9 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
     }
 
     private func startProject(spec: String, name: String) {
-        guard let owner else { return }
+        guard let host else { return }
         newProject?.window?.close()
-        let sheet = NewProjectSheet(owner: owner, spec: spec, name: name)
+        let sheet = NewProjectSheet(owner: host, spec: spec, name: name)
         newProject = sheet
         if let win = window, let sw = sheet.window { win.beginSheet(sw) }
     }
@@ -912,7 +912,7 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
 
 /// What `typst init` does, as a sheet: a template, a name, a folder.
 final class NewProjectSheet: NSWindowController {
-    private weak var owner: MainWindow?
+    private weak var host: MainWindow?
     private let specField: NSTextField
     private let nameField: NSTextField
     private var parent = FileManager.default.homeDirectoryForCurrentUser.path
@@ -922,7 +922,7 @@ final class NewProjectSheet: NSWindowController {
     private let error = label("", size: 11, color: .systemRed, wraps: true, selectable: true)
 
     init(owner: MainWindow, spec: String, name: String) {
-        self.owner = owner
+        self.host = owner
         specField = NSTextField(string: spec)
         nameField = NSTextField(string: name)
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 230), styleMask: [.titled], backing: .buffered, defer: false)
@@ -1010,8 +1010,8 @@ final class NewProjectSheet: NSWindowController {
                 case let .failure(e): self.showError(e.message)
                 case .success:
                     self.dismiss()
-                    self.owner?.openFolder(dest, openMain: true)
-                    self.owner?.window?.makeKeyAndOrderFront(nil)
+                    self.host?.openFolder(dest, openMain: true)
+                    self.host?.window?.makeKeyAndOrderFront(nil)
                 }
             }
         }

@@ -1686,7 +1686,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
         panel.allowedContentTypes = [.pdf]
         panel.beginSheetModal(for: window) { [weak self] r in
             guard let self, r == .OK, let dest = panel.url?.path else { return }
-            self.export("pdf") { [weak self] out in
+            self.export("pdf", then: { [weak self] out in
                 do {
                     if out != dest {
                         if Paths.exists(dest) { try FileManager.default.removeItem(atPath: dest) }
@@ -1696,7 +1696,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
                 } catch {
                     self?.toast(error.localizedDescription)
                 }
-            }
+            })
         }
     }
 

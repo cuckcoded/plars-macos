@@ -1559,9 +1559,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
         mainFile ?? current.flatMap { $0.isTypst ? $0.path : nil } ?? previewFile
     }
 
-    func export(_ kind: String, then: ((String) -> Void)? = nil) {
+    func export(_ kind: String, failed: ((String) -> Void)? = nil, then: ((String) -> Void)? = nil) {
         guard let target = debugTarget(), let lsp else {
-            toast(lsp == nil ? "Export needs tinymist" : "Nothing to export — open a Typst file")
+            let msg = lsp == nil ? "Export needs tinymist" : "Nothing to export — open a Typst file"
+            toast(msg)
+            failed?(msg)
             return
         }
         for p in pages { p.flushChanges() }
@@ -1583,6 +1585,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
                 short = short.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
                 short = short.components(separatedBy: "\\n").first ?? ""
                 self.toast("Export failed — \(short.isEmpty ? "see Problems" : short)")
+                failed?(msg)
             case let .success(v):
                 let out = Project.findOutput(v) ?? ((target as NSString).deletingPathExtension + "." + ext)
                 if let then {

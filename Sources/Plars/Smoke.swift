@@ -28,7 +28,7 @@ final class SmokeTest {
     private let started = Date()
 
     init(project: String, app: AppDelegate) {
-        self.project = project
+        self.project = realPath(project) // the window keeps resolved paths (/private/var/…)
         self.app = app
         out = ProcessInfo.processInfo.environment["PLARS_SMOKE_OUT"] ?? Paths.join(FileManager.default.currentDirectoryPath, "smoke")
         try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
@@ -315,7 +315,7 @@ final class SmokeTest {
 
         step("export PDF with tinymist", required: false, timeout: 60) { done in
             guard self.win.lsp?.ready == true else { return done(false, "no language server") }
-            self.win.export("pdf") { path in
+            self.win.export("pdf", failed: { msg in done(false, "export failed: \(msg.prefix(200))") }) { path in
                 let size = Files.size(path)
                 done(size > 0, "\(Paths.basename(path)), \(size) bytes")
             }
@@ -341,7 +341,8 @@ final class SmokeTest {
             self.win.search.run()
             self.wait(10, { let s = self.win.search.summary.stringValue; return !s.isEmpty && s != "Searching…" }) { ok in
                 self.snap(self.win.window, "08-search")
-                done(ok && self.win.search.summary.stringValue.contains("2"), self.win.search.summary.stringValue)
+                // “total” is on two lines of main.typ, three times
+                done(ok && self.win.search.summary.stringValue.hasPrefix("3 result"), self.win.search.summary.stringValue)
             }
         }
 

@@ -291,8 +291,17 @@ final class FindBar: NSView, NSSearchFieldDelegate, NSTextFieldDelegate {
         replaceField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row1.translatesAutoresizingMaskIntoConstraints = false
         replaceRow.translatesAutoresizingMaskIntoConstraints = false
-        fill(self, with: col)
+        // collapsed to height 0 when closed: the content's bottom gives way and is clipped
+        clipsToBounds = true
+        col.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(col)
+        let bottom = col.bottomAnchor.constraint(equalTo: bottomAnchor)
+        bottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            col.leadingAnchor.constraint(equalTo: leadingAnchor),
+            col.trailingAnchor.constraint(equalTo: trailingAnchor),
+            col.topAnchor.constraint(equalTo: topAnchor),
+            bottom,
             row1.widthAnchor.constraint(equalTo: col.widthAnchor, constant: -16),
             replaceRow.widthAnchor.constraint(equalTo: col.widthAnchor, constant: -16),
         ])

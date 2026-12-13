@@ -1,5 +1,5 @@
 #import "template.typ": note
-
+#set heading(numbering: "1.")
 #set page(width: 12cm, height: auto, margin: 1cm)
 #set text(size: 11pt)
 

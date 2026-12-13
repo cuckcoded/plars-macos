@@ -5,7 +5,7 @@ import FoundationNetworking
 
 /// The table of contents of typst.app/docs, read from the site's own
 /// navigation and saved for offline use.
-public final class DocNode: Equatable {
+public final class DocNode: Hashable {
     public let title: String
     /// Full URL; none for a section heading like "Library".
     public let url: String?
@@ -19,6 +19,11 @@ public final class DocNode: Equatable {
 
     public static func == (a: DocNode, b: DocNode) -> Bool {
         a.title == b.title && a.url == b.url && a.children == b.children
+    }
+
+    public func hash(into h: inout Hasher) {
+        h.combine(title)
+        h.combine(url)
     }
 }
 

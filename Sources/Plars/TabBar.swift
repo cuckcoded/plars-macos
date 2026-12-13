@@ -69,7 +69,8 @@ final class TabBar: NSView {
         }
         for (i, item) in items.enumerated() { item.isSelected = i == sel }
         if let sel, sel < items.count {
-            DispatchQueue.main.async { self.items[sel].scrollToVisible(self.items[sel].bounds) }
+            let item = items[sel]
+            DispatchQueue.main.async { if item.superview != nil { item.scrollToVisible(item.bounds) } }
         }
     }
 

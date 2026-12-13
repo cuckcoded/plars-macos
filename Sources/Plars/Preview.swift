@@ -460,6 +460,7 @@ final class PageView: NSObject {
 
     /// Size the pages for the current zoom.
     private func relayout() {
+        zoomButton.title = zoom.map { String(format: "%.0f%%", $0 * 100) } ?? "Fit"
         let s: Double
         if let z = zoom {
             s = z
@@ -473,7 +474,6 @@ final class PageView: NSObject {
             s = min(max(avail / widest, minZoom), maxZoom)
         }
         scale = s
-        zoomButton.title = zoom.map { String(format: "%.0f%%", $0 * 100) } ?? "Fit"
         layoutColumn()
         queueUpdate()
     }

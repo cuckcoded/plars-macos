@@ -122,9 +122,10 @@ final class DebugPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             entry.bottomAnchor.constraint(equalTo: consoleBox.bottomAnchor, constant: -2),
         ])
 
-        let split = NSSplitView()
+        let split = ProportionalSplitView()
         split.isVertical = true
         split.dividerStyle = .thin
+        split.fractions = [0.34, 0.67]
         split.addArrangedSubview(titled("Call Stack", scroller(stackTable)))
         split.addArrangedSubview(titled("Variables", scroller(varOutline)))
         split.addArrangedSubview(titled("Debug Console", consoleBox))
@@ -146,16 +147,6 @@ final class DebugPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             split.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             split.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        DispatchQueue.main.async {
-            let w = split.frame.width
-            if w > 600 {
-                split.setPosition(260, ofDividerAt: 0)
-                split.setPosition(640, ofDividerAt: 1)
-            } else {
-                split.setPosition(w * 0.28, ofDividerAt: 0)
-                split.setPosition(w * 0.62, ofDividerAt: 1)
-            }
-        }
         updateButtons()
     }
 

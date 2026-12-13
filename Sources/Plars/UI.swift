@@ -316,3 +316,21 @@ func confirm(_ window: NSWindow?, title: String, message: String, ok: String, de
 func openExternally(_ url: URL) {
     NSWorkspace.shared.open(url)
 }
+
+/// A split view that places its dividers at fractions of its size the
+/// first time it is laid out at a real size (a panel built while hidden has
+/// no size yet).
+final class ProportionalSplitView: NSSplitView {
+    var fractions: [CGFloat] = []
+    private var placed = false
+
+    override func layout() {
+        super.layout()
+        let size = isVertical ? bounds.width : bounds.height
+        guard !placed, size > 100, !fractions.isEmpty else { return }
+        placed = true
+        for (i, f) in fractions.enumerated() where i < arrangedSubviews.count - 1 {
+            setPosition((size * f).rounded(), ofDividerAt: i)
+        }
+    }
+}

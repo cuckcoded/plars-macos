@@ -9,6 +9,10 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
 
+# the jobs only read the repository (caches and artifacts use their own token)
+permissions:
+  contents: read
+
 jobs:
   macos:
     # several runner types: macOS arm64 runners are sometimes not available at all
@@ -20,6 +24,10 @@ jobs:
     timeout-minutes: 75
     env:
       TINYMIST_VERSION: v0.15.14
+      # SHA-256 of that release's tinymist-darwin-arm64 / -x64: the binary goes
+      # into the app, so a download that differs fails the build
+      TINYMIST_SHA256_ARM64: ""
+      TINYMIST_SHA256_X64: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/build.rs', 'core/src/**') }}
           restore-keys: core-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Rust core
@@ -56,7 +64,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/src/**') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/Cargo.lock', 'core/Cargo.toml', 'core/build.rs', 'core/src/**') }}
 
       # every compile error of the app at once (swift build stops at the first file's)
       - name: Type-check the app
@@ -74,23 +82,21 @@ jobs:
       - name: tinymist
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          if [ "$(uname -m)" = arm64 ]; then a=arm64; t=aarch64-apple-darwin; else a=x64; t=x86_64-apple-darwin; fi
-          base=https://github.com/Myriad-Dreamin/tinymist/releases
-          got=
-          for url in "$base/download/$TINYMIST_VERSION/tinymist-darwin-$a" "$base/latest/download/tinymist-darwin-$a"; do
-            if curl -fsSL -o "$RUNNER_TEMP/bin/tinymist" "$url"; then got=1; break; fi
-          done
-          if [ -z "$got" ]; then
-            for url in "$base/download/$TINYMIST_VERSION/tinymist-$t.tar.gz" "$base/latest/download/tinymist-$t.tar.gz"; do
-              if curl -fsSL -o "$RUNNER_TEMP/tm.tgz" "$url"; then
-                tar -xzf "$RUNNER_TEMP/tm.tgz" -C "$RUNNER_TEMP"
-                find "$RUNNER_TEMP" -name tinymist -type f -perm -u+x -exec cp {} "$RUNNER_TEMP/bin/tinymist" \; -quit
-                got=1; break
-              fi
-            done
+          if [ "$(uname -m)" = arm64 ]; then a=arm64; want="$TINYMIST_SHA256_ARM64"; else a=x64; want="$TINYMIST_SHA256_X64"; fi
+          # the pinned release only: falling back to "latest" could put any build into the app
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/tinymist" \
+            "https://github.com/Myriad-Dreamin/tinymist/releases/download/$TINYMIST_VERSION/tinymist-darwin-$a"
+          got="$(shasum -a 256 "$RUNNER_TEMP/bin/tinymist" | cut -d' ' -f1)"
+          echo "tinymist-darwin-$a $TINYMIST_VERSION sha256: $got"
+          if [ -z "$want" ]; then
+            echo "::warning::no SHA-256 pinned for tinymist-darwin-$a yet; this one is $got"
+          elif [ "$got" != "$want" ]; then
+            echo "::error::tinymist-darwin-$a is $got, expected $want"
+            exit 1
           fi
           chmod +x "$RUNNER_TEMP/bin/tinymist"
-          "$RUNNER_TEMP/bin/tinymist" --version
+          "$RUNNER_TEMP/bin/tinymist" --version | tee "$RUNNER_TEMP/tinymist-version"
+          grep -qx "tinymist $TINYMIST_VERSION" "$RUNNER_TEMP/tinymist-version"
           echo "TINYMIST=$RUNNER_TEMP/bin/tinymist" >> "$GITHUB_ENV"
 
       - name: Build Plars.app

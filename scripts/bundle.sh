@@ -24,10 +24,12 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
+# ad-hoc signatures, so the app runs on Apple silicon without a developer ID;
+# nested code first, then the bundle (--deep is deprecated for signing)
 if [ -n "${TINYMIST:-}" ]; then
     cp "$TINYMIST" "$APP/Contents/MacOS/tinymist"
+    codesign --force --sign - "$APP/Contents/MacOS/tinymist"
 fi
-
-# ad-hoc signature, so the app runs on Apple silicon without a developer ID
-codesign --force --deep --sign - "$APP"
+codesign --force --sign - "$APP"
+codesign --verify --strict --verbose=1 "$APP"
 echo "Built $APP"

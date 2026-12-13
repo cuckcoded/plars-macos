@@ -299,9 +299,15 @@ final class SmokeTest {
         }
 
         step("save") { done in
-            self.win.save(self.page)
+            // nobody else wrote the file: no question, and the save happens at once
+            // (if one is asked all the same, "Cancel" fails the step without leaving a sheet up)
+            self.win.smokeOverwriteAnswer = .cancel
+            var answered: Bool?
+            self.win.save(self.page) { answered = $0 }
+            self.win.smokeOverwriteAnswer = nil
             let disk = Files.readUTF8(main) ?? ""
-            done(disk == self.page.string && !self.page.isModified, "\(disk.count) characters on disk")
+            done(answered == true && disk == self.page.string && !self.page.isModified,
+                 "\(disk.count) characters on disk, saved: \(answered.map { "\($0)" } ?? "not yet"), file date moved under the same text: \(self.page.mtimeMoved)")
         }
 
         step("save asks before replacing a version changed on disk") { done in

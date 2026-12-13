@@ -26,7 +26,7 @@ jobs:
       TINYMIST_VERSION: v0.15.14
       # SHA-256 of that release's tinymist-darwin-arm64 / -x64: the binary goes
       # into the app, so a download that differs fails the build
-      TINYMIST_SHA256_ARM64: ""
+      TINYMIST_SHA256_ARM64: "0aa0ab60b37c35654dd67b3f56dec23b7c9bd5509e24a382e095edfcf4937bc5"
       TINYMIST_SHA256_X64: ""
     steps:
       - uses: actions/checkout@v4

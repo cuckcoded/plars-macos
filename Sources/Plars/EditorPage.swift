@@ -218,11 +218,22 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
         updateModified()
     }
 
-    /// Changed on disk since we loaded/saved it?
+    /// Changed on disk since we loaded/saved it? A new date alone (a `touch`,
+    /// a sync tool, a rewrite with the same text) doesn't count: only a
+    /// different text would be lost by saving over it.
     var diskChanged: Bool {
-        guard let now = Paths.modificationDate(path), let saved = savedMtime else { return false }
-        return now != saved
+        guard let now = Paths.modificationDate(path), let saved = savedMtime, now != saved else { return false }
+        mtimeMoved = true
+        guard let data = FileManager.default.contents(atPath: path) else { return true }
+        if data == Data(savedText.utf8) {
+            savedMtime = now // same text: nothing to report, now or later
+            return false
+        }
+        return true
     }
+
+    /// The file's date moved while its text stayed the same (for the smoke test).
+    private(set) var mtimeMoved = false
 
     /// `diskChanged`, re-armed so it reports once.
     func takeDiskChange() -> Bool {

@@ -7,8 +7,14 @@ on:
   # builds the release's tag and attaches the apps to it (the publish job)
   release:
     types: [published]
-  # on a tag, does the same for that tag's release
+  # on a tag, does the same for that tag's release; on a branch, for the
+  # release named here
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Attach the apps to this release (its tag must match the app's version)"
+        required: false
+        default: ""
 
 concurrency:
   group: build-${{ github.ref }}
@@ -130,22 +136,24 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    # a published release, or a run started by hand on its tag; only once
-    # both apps built and passed the smoke test
-    if: startsWith(github.ref, 'refs/tags/')
+    # a published release, or a run started by hand on its tag or naming it;
+    # only once both apps built and passed the smoke test
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release != '')
     needs: macos
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.release != '') && inputs.release || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
       - name: The tag matches the app's version
         run: |
           version="$(python3 -c 'import plistlib; print(plistlib.load(open("Resources/Info.plist", "rb"))["CFBundleShortVersionString"])')"
-          echo "tag $GITHUB_REF_NAME, app $version"
-          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME doesn't match the app's version $version (Resources/Info.plist)"
+          echo "release $TAG, app $version"
+          if [ "${TAG#v}" != "$version" ]; then
+            echo "::error::release $TAG doesn't match the app's version $version (Resources/Info.plist)"
             exit 1
           fi
 
@@ -160,8 +168,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          for f in Plars-macos-*.zip; do mv "$f" "Plars-$GITHUB_REF_NAME-${f#Plars-}"; done
+          for f in Plars-macos-*.zip; do mv "$f" "Plars-$TAG-${f#Plars-}"; done
           ls -l
           [ "$(ls Plars-*-macos-*.zip | wc -l)" -eq 2 ] || { echo "::error::expected two apps"; exit 1; }
           sha256sum Plars-*.zip | tee SHA256SUMS
-          gh release upload "$GITHUB_REF_NAME" Plars-*.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" Plars-*.zip SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"

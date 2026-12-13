@@ -68,7 +68,9 @@ CI (`.github/workflows/build.yml`) builds the core, runs the tests, bundles
 `Plars.app` and runs the smoke test below on macOS runners, and uploads the
 zipped app and the smoke test's screenshots. When a release is published it
 does the same on the release's tag and attaches both apps to the release, once
-the tag matches the version in `Resources/Info.plist`.
+the tag matches the version in `Resources/Info.plist`. Running the workflow
+by hand with a release's tag in *release* builds the chosen branch and
+attaches its apps to that release.
 
 ## Features
 

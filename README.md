@@ -8,6 +8,37 @@ ABI), so the built-in preview needs nothing installed. Language intelligence,
 export, the web preview and the debugger come from
 [tinymist](https://github.com/Myriad-Dreamin/tinymist), as in the GTK app.
 
+![Plars with a Typst file open in the editor and the built-in preview beside it](docs/screenshots/editor.png)
+
+## Download
+
+Get the latest version from
+[Releases](https://github.com/cuckcoded/plars-macos/releases/latest):
+`Plars-<version>-macos-arm64.zip` for Apple silicon,
+`Plars-<version>-macos-x86_64.zip` for Intel Macs. It needs macOS 13 or
+later and comes with tinymist inside. Unzip it and move `Plars.app` to
+*Applications*.
+
+The app is signed ad hoc, not notarized, so macOS refuses to open it the
+first time. Either try to open it once and then click *Open Anyway* in
+*System Settings → Privacy & Security*, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Plars.app
+```
+
+## Screenshots
+
+| | |
+|---|---|
+| ![The debugger paused at the end of the document, with a breakpoint, the call stack, variables and the debug console](docs/screenshots/debugger.png) | ![The Git panel with the commit graph, staging and branch controls](docs/screenshots/git.png) |
+| **Debugger**: breakpoints, call stack, variables, console | **Git**: commit graph, stage, commit, fetch, pull, push |
+| ![The Typst Universe browser showing the CeTZ package page](docs/screenshots/universe.png) | ![The Symbols tab beside the editor](docs/screenshots/symbols.png) |
+| **Typst Universe**: search packages and templates, read READMEs, download | **Symbols**: every `sym` and `emoji` symbol, one click to insert |
+
+These are taken by the app's smoke test in CI, on the sample project in
+`Tests/Fixtures/sample`.
+
 ## Build & run
 
 Requirements: macOS 13 or later, Xcode (or the Command Line Tools) with Swift
@@ -35,7 +66,9 @@ panel to stderr. Settings use the GTK app's format, in
 
 CI (`.github/workflows/build.yml`) builds the core, runs the tests, bundles
 `Plars.app` and runs the smoke test below on macOS runners, and uploads the
-zipped app and the smoke test's screenshots.
+zipped app and the smoke test's screenshots. When a release is published it
+does the same on the release's tag and attaches both apps to the release, once
+the tag matches the version in `Resources/Info.plist`.
 
 ## Features
 

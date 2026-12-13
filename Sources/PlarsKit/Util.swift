@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Plars {
-    public static let version = "0.4.0"
+    public static let version = "1.0.0"
     /// How Plars introduces itself when downloading packages and the package index.
     public static let userAgent = "plars-macos/\(version)"
     public static let docsURL = "https://typst.app/docs/"

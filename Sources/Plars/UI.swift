@@ -312,7 +312,6 @@ func confirm(_ window: NSWindow?, title: String, message: String, ok: String, de
     }
 }
 
-/// Open a URL or file with the system.
 /// Opens something the user chose themselves: a file from the file tree, an
 /// export, Plars's own website.
 func openExternally(_ url: URL) {

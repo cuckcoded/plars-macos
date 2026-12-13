@@ -697,7 +697,10 @@ final class PageView: NSObject {
                     slot.shown = (result.1, p)
                 }
             case let .tile(page, p, row, col, key):
-                guard page < slots.count else { continue }
+                guard page < slots.count else {
+                    pending.remove(key)
+                    continue
+                }
                 let info = slots[page].info
                 let pxw = Int((info.width * p).rounded()), pxh = Int((info.height * p).rounded())
                 let x = col * tileSize, y = row * tileSize

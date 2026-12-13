@@ -822,6 +822,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
             try page.save()
             return true
         } catch {
+            NSLog("Could not save %@: %@", page.path, "\(error)")
             toast("Could not save \(page.title): \(error.localizedDescription)")
             return false
         }

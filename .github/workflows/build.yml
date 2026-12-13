@@ -27,7 +27,7 @@ jobs:
       # SHA-256 of that release's tinymist-darwin-arm64 / -x64: the binary goes
       # into the app, so a download that differs fails the build
       TINYMIST_SHA256_ARM64: "0aa0ab60b37c35654dd67b3f56dec23b7c9bd5509e24a382e095edfcf4937bc5"
-      TINYMIST_SHA256_X64: ""
+      TINYMIST_SHA256_X64: "35f8718ed8f3dcb58cac5dc9e5c2d884adebbab27a44f4892c32730223dce06b"
     steps:
       - uses: actions/checkout@v4
 
@@ -88,10 +88,8 @@ jobs:
             "https://github.com/Myriad-Dreamin/tinymist/releases/download/$TINYMIST_VERSION/tinymist-darwin-$a"
           got="$(shasum -a 256 "$RUNNER_TEMP/bin/tinymist" | cut -d' ' -f1)"
           echo "tinymist-darwin-$a $TINYMIST_VERSION sha256: $got"
-          if [ -z "$want" ]; then
-            echo "::warning::no SHA-256 pinned for tinymist-darwin-$a yet; this one is $got"
-          elif [ "$got" != "$want" ]; then
-            echo "::error::tinymist-darwin-$a is $got, expected $want"
+          if [ "$got" != "$want" ]; then
+            echo "::error::tinymist-darwin-$a is $got, expected ${want:-a pinned SHA-256 (set it when changing TINYMIST_VERSION)}"
             exit 1
           fi
           chmod +x "$RUNNER_TEMP/bin/tinymist"

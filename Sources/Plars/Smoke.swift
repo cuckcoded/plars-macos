@@ -152,9 +152,12 @@ final class SmokeTest {
     private var page: EditorPage { win.current! }
 
     private func insertAtEnd(_ s: String) {
+        insert(s, at: (page.textView.string as NSString).length)
+    }
+
+    private func insert(_ s: String, at location: Int) {
         let tv = page.textView
-        let end = (tv.string as NSString).length
-        tv.setSelectedRange(NSRange(location: end, length: 0))
+        tv.setSelectedRange(NSRange(location: location, length: 0))
         tv.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
@@ -210,17 +213,28 @@ final class SmokeTest {
             }
         }
 
-        step("preview tiles a page zoomed to 800%", timeout: 60) { done in
+        step("preview tiles a big page zoomed to 800%", timeout: 120) { done in
             let p = self.win.preview.pages
-            p.zoomForTest(100) // clamped to the largest zoom
-            self.wait(40, { p.zoomTitle == "800%" && p.tileCount > 0 }) { tiled in
-                self.settle(1.0) {
-                    self.snap(self.win.window, "02b-preview-800")
-                    let tiles = p.tileCount, largest = p.largestImagePixels
-                    p.zoomForTest(nil)
-                    self.wait(20, { p.zoomTitle == "Fit" && p.tileCount == 0 && p.renderedCount > 0 }) { back in
-                        // no one image over the whole-page budget (16 Mpx)
-                        done(tiled && back && largest <= 16 << 20, "\(tiles) tiles at 800%, largest image \(largest) px, back to Fit: \(back)")
+            // The sample's page (12 cm wide) at 800% fits one image on a 1x
+            // display, so make it 40 × 60 cm for this step: too big for one
+            // image on any display. Undone at the end.
+            let after = (self.page.string as NSString).range(of: "#set text(size: 11pt)\n")
+            guard after.location != NSNotFound else { return done(false, "the sample changed: no “#set text” line") }
+            self.insert("#set page(width: 40cm, height: 60cm)\n", at: NSMaxRange(after))
+            self.wait(30, { p.widestPage > 1000 && p.errorText == nil }) { big in
+                p.zoomForTest(100) // clamped to the largest zoom
+                self.wait(40, { p.zoomTitle == "800%" && p.tileCount > 0 }) { tiled in
+                    self.settle(1.0) {
+                        self.snap(self.win.window, "02b-preview-800")
+                        let tiles = p.tileCount, largest = p.largestImagePixels
+                        p.zoomForTest(nil)
+                        self.page.runCommand("edit.undo")
+                        self.wait(30, { p.zoomTitle == "Fit" && p.widestPage < 400 && p.tileCount == 0 && p.renderedCount > 0 }) { back in
+                            let restored = self.page.string == original
+                            // no one image over the whole-page budget (16 Mpx)
+                            done(big && tiled && back && restored && largest <= 16 << 20,
+                                 "page made big: \(big), \(tiles) tiles at 800%, largest image \(largest) px, back to the sample at Fit: \(back && restored)")
+                        }
                     }
                 }
             }

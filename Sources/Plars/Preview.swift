@@ -780,6 +780,8 @@ final class PageView: NSObject {
     var renderedCount: Int { slots.filter { $0.shown != nil }.count }
     var tileCount: Int { slots.reduce(0) { $0 + $1.tileCount } }
     var largestImagePixels: Int { slots.map(\.imagePixels).max() ?? 0 }
+    /// Width in pt of the widest page.
+    var widestPage: Double { slots.map(\.info.width).max() ?? 0 }
     var errorText: String? { errorBar.isHidden ? nil : errorLabel.stringValue }
     var zoomTitle: String { zoomButton.title }
     func zoomForTest(_ factor: Double?) { if let f = factor { zoom(by: f) } else { setZoom(nil) } }

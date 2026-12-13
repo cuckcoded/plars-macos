@@ -95,7 +95,8 @@ func prefGroup(_ title: String?, description: String? = nil, headerSuffix: NSVie
 }
 
 private func linkButton(_ url: String, _ tip: String) -> NSButton {
-    iconButton("arrow.up.right.square", tip) { if let u = URL(string: url) { openExternally(u) } }
+    // the URL comes from the package's own metadata
+    iconButton("arrow.up.right.square", tip) { if let u = URL(string: url) { openLink(u) } }
 }
 
 private func thumbnail(_ file: String, done: @escaping (NSImage) -> Void) {
@@ -715,16 +716,21 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
     // links in a README open in the browser, or here for other Typst Universe packages
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let url = navigationAction.request.url?.absoluteString ?? ""
-        if navigationAction.navigationType != .linkActivated || url.components(separatedBy: "#").first == readmeBase {
-            decisionHandler(.allow) // our own page, or a jump within it
+        guard let u = navigationAction.request.url else { return decisionHandler(.cancel) }
+        let url = u.absoluteString
+        let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if mainFrame, Links.withoutFragment(u) == readmeBase || url == "about:blank" {
+            decisionHandler(.allow) // our own page (or its placeholder), or a jump within it
             return
         }
         decisionHandler(.cancel)
+        // a README is someone else's HTML: nothing but a click leaves the page
+        // (no meta refresh, no iframes loading other sites)
+        guard navigationAction.navigationType == .linkActivated, mainFrame else { return }
         if url.hasPrefix(Universe.website), let n = url.dropFirst(Universe.website.count).split(separator: "/").first, let pkg = find(String(n)) {
             showPackage(pkg, index: 0)
-        } else if let u = navigationAction.request.url {
-            openExternally(u)
+        } else {
+            openLink(u)
         }
     }
 

@@ -149,19 +149,19 @@ final class PreviewPane: NSObject, WKNavigationDelegate, WKUIDelegate {
     // keep the pane pinned to tinymist; open other links in the browser
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let url = navigationAction.request.url?.absoluteString ?? ""
-        let local = "http://127.0.0.1:\(port)"
-        if url.hasPrefix("http"), !url.hasPrefix(local), let u = navigationAction.request.url {
-            decisionHandler(.cancel)
-            openExternally(u)
-            return
+        guard let u = navigationAction.request.url else { return decisionHandler(.cancel) }
+        // tinymist's own page, exactly: a prefix test let port 1234 match 12345
+        if Links.isOrigin(u, scheme: "http", host: "127.0.0.1", port: port) || u.absoluteString == "about:blank" {
+            return decisionHandler(.allow)
         }
-        decisionHandler(.allow)
+        decisionHandler(.cancel)
+        // links in the document go to the browser (or Finder, or ask); nothing else loads in here
+        if navigationAction.targetFrame?.isMainFrame ?? true { openLink(u) }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let u = navigationAction.request.url { openExternally(u) }
+        if let u = navigationAction.request.url { openLink(u) }
         return nil
     }
 }
@@ -523,7 +523,7 @@ final class PageView: NSObject {
             guard let self, gen == self.generation else { return }
             switch jump {
             case let .source(path, line, column): self.onJump(path, line, column)
-            case let .url(u): if let url = URL(string: u) { openExternally(url) }
+            case let .url(u): if let url = URL(string: u) { openLink(url) }
             case let .spot(s): self.reveal(s, flash: true)
             case .none: break
             }

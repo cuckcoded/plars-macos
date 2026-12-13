@@ -674,7 +674,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
                 p.gotoLSP(params["selection"]["start"])
             }
         } else if params["external"].bool == true, let u = URL(string: uri) {
-            openExternally(u)
+            openLink(u)
         }
     }
 

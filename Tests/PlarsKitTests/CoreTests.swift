@@ -267,3 +267,40 @@ final class LSPTests: XCTestCase {
         XCTAssertEqual(events, [])
     }
 }
+
+final class LinksTests: XCTestCase {
+    private func action(_ s: String) -> LinkAction { LinkAction.of(URL(string: s)!) }
+
+    func testContentLinksNeverLaunchAnything() {
+        XCTAssertEqual(action("https://typst.app/universe"), .open)
+        XCTAssertEqual(action("http://example.com"), .open)
+        XCTAssertEqual(action("mailto:someone@example.com"), .open)
+        // a file is shown in Finder, never opened: an .app or .command would run
+        XCTAssertEqual(action("file:///Applications/Calculator.app"), .reveal)
+        XCTAssertEqual(action("file:///tmp/x.command"), .reveal)
+        // another app's scheme asks first
+        XCTAssertEqual(action("x-apple.systempreferences:com.apple.preference.security"), .ask)
+        XCTAssertEqual(action("vscode://file/etc/passwd"), .ask)
+        XCTAssertEqual(action("javascript:alert(1)"), .refuse)
+        XCTAssertEqual(action("data:text/html,hi"), .refuse)
+        XCTAssertEqual(action("http:///nohost"), .refuse)
+        XCTAssertEqual(action("JavaScript:alert(1)"), .refuse)
+    }
+
+    func testOriginIsExact() {
+        let ok = URL(string: "http://127.0.0.1:1234/page")!
+        XCTAssertTrue(Links.isOrigin(ok, scheme: "http", host: "127.0.0.1", port: 1234))
+        for bad in ["http://127.0.0.1:12345/", "http://127.0.0.1.evil.example:1234/", "https://127.0.0.1:1234/", "http://127.0.0.1/", "file:///127.0.0.1:1234"] {
+            XCTAssertFalse(Links.isOrigin(URL(string: bad)!, scheme: "http", host: "127.0.0.1", port: 1234), bad)
+        }
+    }
+
+    func testDomain() {
+        XCTAssertTrue(Links.isOnDomain(URL(string: "https://typst.app/docs")!, "typst.app"))
+        XCTAssertTrue(Links.isOnDomain(URL(string: "https://www.typst.app/docs")!, "typst.app"))
+        XCTAssertFalse(Links.isOnDomain(URL(string: "https://eviltypst.app/docs")!, "typst.app"))
+        XCTAssertFalse(Links.isOnDomain(URL(string: "http://typst.app/docs")!, "typst.app"))
+        XCTAssertFalse(Links.isOnDomain(URL(string: "https://typst.app.evil.example/")!, "typst.app"))
+        XCTAssertEqual(Links.withoutFragment(URL(string: "https://a.b/c/#top")!), "https://a.b/c/")
+    }
+}

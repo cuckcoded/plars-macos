@@ -313,8 +313,36 @@ func confirm(_ window: NSWindow?, title: String, message: String, ok: String, de
 }
 
 /// Open a URL or file with the system.
+/// Opens something the user chose themselves: a file from the file tree, an
+/// export, Plars's own website.
 func openExternally(_ url: URL) {
     NSWorkspace.shared.open(url)
+}
+
+/// Opens a link that came from content (a document, a package, the docs,
+/// tinymist): web and mail links open, a file is shown in Finder rather
+/// than launched, another app's link asks first, the rest is ignored.
+func openLink(_ url: URL) {
+    switch LinkAction.of(url) {
+    case .open:
+        NSWorkspace.shared.open(url)
+    case .reveal:
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    case .refuse:
+        NSSound.beep()
+    case .ask:
+        // not from inside a web view's callback
+        DispatchQueue.main.async {
+            let app = NSWorkspace.shared.urlForApplication(toOpen: url).map { FileManager.default.displayName(atPath: $0.path) }
+            let alert = NSAlert()
+            alert.messageText = app.map { "Open this link in \($0)?" } ?? "Open this link in another app?"
+            let text = url.absoluteString
+            alert.informativeText = text.count > 300 ? String(text.prefix(300)) + "…" : text
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Open")
+            if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(url) }
+        }
+    }
 }
 
 /// A split view that places its dividers at fractions of its size the

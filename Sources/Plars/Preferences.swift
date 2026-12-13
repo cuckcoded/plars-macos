@@ -318,7 +318,7 @@ final class DocsWindow: NSWindowController, NSWindowDelegate, WKNavigationDelega
         back = iconButton("chevron.left", "Back") { [weak self] in self?.web.goBack() }
         forward = iconButton("chevron.right", "Forward") { [weak self] in self?.web.goForward() }
         let home = iconButton("house", "Overview") { [weak self] in self?.load(Plars.docsURL) }
-        let open = iconButton("safari", "Open in the web browser") { [weak self] in if let u = self?.web.url { openExternally(u) } }
+        let open = iconButton("safari", "Open in the web browser") { [weak self] in if let u = self?.web.url { openLink(u) } }
         let bar = hstack([back, forward, home, spacer(), open], spacing: 4)
         bar.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
         let content = NSView()
@@ -367,10 +367,11 @@ final class DocsWindow: NSWindowController, NSWindowDelegate, WKNavigationDelega
     // the docs stay here; other sites open in the browser
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // typst.app or a subdomain: hasSuffix("typst.app") also let eviltypst.app in
         if navigationAction.navigationType == .linkActivated, let u = navigationAction.request.url,
-           let host = u.host, !host.hasSuffix("typst.app") {
+           !Links.isOnDomain(u, "typst.app") {
             decisionHandler(.cancel)
-            openExternally(u)
+            openLink(u)
             return
         }
         decisionHandler(.allow)

@@ -32,7 +32,7 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
     let findBar = FindBar()
     private(set) lazy var completion = CompletionController(page: self)
     private(set) lazy var hover = HoverController(page: self)
-    private let undo = UndoManager()
+    private let undoStack = UndoManager()
     private var findHeight: NSLayoutConstraint!
     private var minimapWidth: NSLayoutConstraint!
 
@@ -178,7 +178,7 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
         applyingModelEdit += 1
         textView.string = s
         applyingModelEdit -= 1
-        undo.removeAllActions()
+        undoStack.removeAllActions()
         savedText = s
         cachedIndex = nil
         rehighlight()
@@ -452,7 +452,7 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
 
     func applySettings() {
         let s = settings.data
-        theme = EditorTheme.named(s.styleScheme, dark: NSApplication.isDark)
+        theme = EditorTheme.named(s.styleScheme, dark: NSApp.isDark)
         font = editorFont(s, size: CGFloat(s.fontSize))
         textView.font = font
         textView.backgroundColor = theme.background
@@ -651,7 +651,7 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
 
     // MARK: NSTextViewDelegate
 
-    func undoManager(for view: NSTextView) -> UndoManager? { undo }
+    func undoManager(for view: NSTextView) -> UndoManager? { undoStack }
 
     func textDidChange(_ notification: Notification) {
         dirty = true
@@ -865,11 +865,11 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
 
     func beginEditGroup() {
         textView.breakUndoCoalescing()
-        undo.beginUndoGrouping()
+        undoStack.beginUndoGrouping()
     }
 
     func endEditGroup() {
-        undo.endUndoGrouping()
+        undoStack.endUndoGrouping()
     }
 
     func showPrimary(ins: Int, bound: Int) {
@@ -928,12 +928,12 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
 
     private func undoAction() {
         textView.breakUndoCoalescing()
-        if undo.canUndo { undo.undo() }
+        if undoStack.canUndo { undoStack.undo() }
         model.clearCarets()
     }
 
     private func redoAction() {
-        if undo.canRedo { undo.redo() }
+        if undoStack.canRedo { undoStack.redo() }
         model.clearCarets()
     }
 

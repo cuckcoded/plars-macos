@@ -161,6 +161,31 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(st.st_nlink, 2)
     }
 
+    /// A new file gets the usual permissions (not the temporary file's 0600);
+    /// an existing one keeps its own.
+    func testWriteAtomicPermissions() throws {
+        func mode(_ p: String) -> mode_t {
+            var st = stat()
+            XCTAssertEqual(stat(p, &st), 0)
+            return st.st_mode & 0o7777
+        }
+        let plain = tmp + "/plain.typ"
+        let fd = open(plain, O_WRONLY | O_CREAT | O_EXCL, 0o666)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        close(fd)
+
+        let fresh = tmp + "/fresh.typ"
+        try Files.writeAtomic(fresh, "new")
+        XCTAssertEqual(mode(fresh), mode(plain))
+
+        let script = tmp + "/run.sh"
+        try Files.writeAtomic(script, "echo old")
+        XCTAssertEqual(chmod(script, 0o750), 0)
+        try Files.writeAtomic(script, "echo new")
+        XCTAssertEqual(mode(script), 0o750)
+        XCTAssertEqual(Files.readUTF8(script), "echo new")
+    }
+
     #if canImport(Darwin)
     /// Finder tags and other extended attributes survive a save.
     func testWriteAtomicKeepsExtendedAttributes() throws {

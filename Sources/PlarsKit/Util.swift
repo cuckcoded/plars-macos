@@ -161,6 +161,9 @@ public enum Files {
                 #if canImport(Darwin)
                 _ = copyfile(target, tmp, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR))
                 #endif
+            } else {
+                // mkstemps makes it private (0600); a new file gets what open() would give it
+                guard fchmod(fd, 0o666 & ~processUmask) == 0 else { throw posixError(tmp) }
             }
             try flush(fd, tmp)
             close(fd)
@@ -181,6 +184,14 @@ public enum Files {
             close(dfd)
         }
     }
+
+    /// The process's umask. Reading it means setting it, so it is read once
+    /// (on the first write of a new file) and put straight back.
+    private static let processUmask: mode_t = {
+        let m = umask(0o022)
+        umask(m)
+        return m
+    }()
 
     private static func posixError(_ path: String) -> Error {
         let code = POSIXErrorCode(rawValue: errno) ?? .EIO

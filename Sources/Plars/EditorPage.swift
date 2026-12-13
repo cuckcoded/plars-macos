@@ -633,11 +633,7 @@ final class EditorPage: NSObject, TextHost, NSTextViewDelegate, NSTextStorageDel
             let d = lineIndex.lineCount - oldLines
             if d != 0 {
                 let at = lineIndex.line(of: editedRange.location)
-                breakpoints = Set(breakpoints.compactMap { l in
-                    if l <= at { return l }
-                    if d < 0 && l <= at - d { return at }
-                    return l + d
-                })
+                breakpoints = Breakpoints.shift(breakpoints, editLine: at, atLineStart: lineIndex.lineStart(at) == editedRange.location, delta: d)
                 textView.breakpointLines = breakpoints
             }
         }

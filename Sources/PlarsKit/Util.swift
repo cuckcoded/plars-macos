@@ -125,25 +125,124 @@ public enum Files {
     }
 
     /// Write `data` to `path` through a temporary file, so an interrupted write
-    /// never leaves half a file. Keeps the file's permissions (a script stays
-    /// executable) and writes through a symlink rather than replacing it.
+    /// never leaves half a file, and flush it to the disk before it replaces
+    /// the old one, so a power cut can't either. Writes through a symlink
+    /// rather than replacing it, and keeps what the old file carried: its
+    /// permissions (a script stays executable), owner and group where
+    /// allowed, and on macOS its ACL and extended attributes (Finder tags,
+    /// labels). A file with other hard links is written in place instead,
+    /// since replacing it would leave the other names on the old text.
     public static func writeAtomic(_ path: String, _ data: Data) throws {
         let target = Paths.exists(path) ? Paths.canonical(path) : path
         let dir = Paths.parent(target)
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        // hidden, so the file tree never shows it
-        let tmp = Paths.join(dir, ".\(Paths.basename(target)).plars-tmp")
-        guard FileManager.default.createFile(atPath: tmp, contents: data) else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: tmp])
+        var old = stat()
+        let existing = stat(target, &old) == 0 && (old.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG)
+        if existing && old.st_nlink > 1 {
+            let fd = open(target, O_WRONLY | O_TRUNC)
+            guard fd >= 0 else { throw posixError(target) }
+            defer { close(fd) }
+            try writeAll(fd, data, target)
+            try flush(fd, target)
+            return
         }
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: target), let perms = attrs[.posixPermissions] {
-            try FileManager.default.setAttributes([.posixPermissions: perms], ofItemAtPath: tmp)
+        // hidden (the file tree never shows it), unique (two saves never share
+        // it), and in the same folder (so the rename is atomic)
+        let suffix = ".plars-tmp"
+        var name = Array(Paths.join(dir, ".\(Paths.basename(target)).XXXXXX\(suffix)").utf8CString)
+        let fd = mkstemps(&name, Int32(suffix.utf8.count))
+        guard fd >= 0 else { throw posixError(dir) }
+        let tmp = String(cString: name)
+        do {
+            try writeAll(fd, data, tmp)
+            if existing {
+                _ = fchown(fd, old.st_uid, old.st_gid) // only works where allowed; that's fine
+                guard fchmod(fd, old.st_mode & 0o7777) == 0 else { throw posixError(tmp) }
+                #if canImport(Darwin)
+                _ = copyfile(target, tmp, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR))
+                #endif
+            }
+            try flush(fd, tmp)
+            close(fd)
+        } catch {
+            close(fd)
+            unlink(tmp)
+            throw error
         }
         if rename(tmp, target) != 0 {
-            let err = errno
+            let e = posixError(target)
             unlink(tmp)
-            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+            throw e
         }
+        // the rename itself is safe once the folder is on disk too
+        let dfd = open(dir, O_RDONLY)
+        if dfd >= 0 {
+            _ = fsync(dfd)
+            close(dfd)
+        }
+    }
+
+    private static func posixError(_ path: String) -> Error {
+        let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+        return NSError(domain: NSPOSIXErrorDomain, code: Int(code.rawValue), userInfo: [NSFilePathErrorKey: path])
+    }
+
+    private static func writeAll(_ fd: Int32, _ data: Data, _ path: String) throws {
+        try data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+            var off = 0
+            while off < buf.count {
+                let n = write(fd, buf.baseAddress! + off, buf.count - off)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw posixError(path)
+                }
+                off += n
+            }
+        }
+    }
+
+    /// To the disk itself: on macOS fsync only reaches the drive's cache.
+    private static func flush(_ fd: Int32, _ path: String) throws {
+        #if canImport(Darwin)
+        if fcntl(fd, F_FULLFSYNC) == 0 { return }
+        #endif
+        guard fsync(fd) == 0 else { throw posixError(path) }
+    }
+
+    /// A file or folder name the user typed: not empty, not `.` or `..`, no `/`.
+    public static func isValidName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
+
+    /// A path typed for a new file, possibly in new subfolders (`sub/x.typ`):
+    /// every part a valid name, so it stays inside the folder.
+    public static func isValidRelativePath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return !parts.isEmpty && parts.allSatisfy { isValidName(String($0)) }
+    }
+
+    /// `a` and `b` name the same file (on a case-insensitive disk `Main.typ`
+    /// and `main.typ` do). Symlinks are not followed.
+    public static func sameFile(_ a: String, _ b: String) -> Bool {
+        var sa = stat(), sb = stat()
+        guard lstat(a, &sa) == 0, lstat(b, &sb) == 0 else { return false }
+        return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino
+    }
+
+    /// Rename `from` to the name `name` in the same folder. Refuses to replace
+    /// another file, but allows a change of case only (which FileManager
+    /// refuses on a case-insensitive disk, where the new name "exists").
+    public static func renameEntry(_ from: String, to name: String) throws -> String {
+        guard isValidName(name) else {
+            throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: name])
+        }
+        let to = Paths.join(Paths.parent(from), name)
+        if to == from { return to }
+        if Paths.exists(to), !sameFile(from, to) {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: to])
+        }
+        guard rename(from, to) == 0 else { throw posixError(to) }
+        return to
     }
 
     public static func writeAtomic(_ path: String, _ text: String) throws {
@@ -511,5 +610,22 @@ public enum TOML {
         }
         if let d = Double(t.replacingOccurrences(of: "_", with: "")) { return .number(d) }
         return nil
+    }
+}
+
+/// Breakpoints follow the lines they are on.
+public enum Breakpoints {
+    /// Where breakpoints on `lines` go after an edit that starts on line `at`
+    /// (of the new text) and changes the line count by `delta`. If the edit
+    /// starts at the very beginning of that line (Return at column 0), the
+    /// line's own text moves down with it, and so does its breakpoint.
+    /// Breakpoints on deleted lines land on the line where the edit was.
+    public static func shift(_ lines: Set<Int>, editLine at: Int, atLineStart: Bool, delta: Int) -> Set<Int> {
+        guard delta != 0 else { return lines }
+        return Set(lines.map { l in
+            if l < at || (l == at && !(atLineStart && delta > 0)) { return l }
+            if delta < 0 && l <= at - delta { return at }
+            return l + delta
+        })
     }
 }

@@ -695,8 +695,13 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
         b.onAction { [weak self, weak b] in
             guard let dir else { return }
             if Paths.exists(dir) {
-                do { try FileManager.default.removeItem(atPath: dir) } catch { self?.toast(error.localizedDescription) }
-                update()
+                confirm(self?.window, title: "Remove the download of \(spec)?",
+                        message: "It is deleted from Typst’s package cache. It is downloaded again when a document needs it.",
+                        ok: "Remove", destructive: true) { ok in
+                    guard ok else { return }
+                    do { try FileManager.default.removeItem(atPath: dir) } catch { self?.toast(error.localizedDescription) }
+                    update()
+                }
                 return
             }
             b?.isEnabled = false
@@ -758,11 +763,16 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
             })
             suffix.append(iconButton("folder", "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p.dir)]) })
             suffix.append(iconButton("trash", "Move to Trash") { [weak self] in
-                do {
-                    try FileManager.default.trashItem(at: URL(fileURLWithPath: p.dir), resultingItemURL: nil)
-                    self?.rebuildLocal()
-                } catch {
-                    self?.toast(error.localizedDescription)
+                // your own work: ask, like the file tree does
+                confirm(self?.window, title: "Move \(p.spec) to the Trash?", message: "Its folder goes to the Trash; you can restore it from there in Finder.",
+                        ok: "Move to Trash", destructive: true) { ok in
+                    guard ok else { return }
+                    do {
+                        try FileManager.default.trashItem(at: URL(fileURLWithPath: p.dir), resultingItemURL: nil)
+                        self?.rebuildLocal()
+                    } catch {
+                        self?.toast(error.localizedDescription)
+                    }
                 }
             })
             rows.append(prefRow(p.spec, subtitle: p.description, suffix: suffix))
@@ -789,11 +799,16 @@ final class UniverseWindow: NSWindowController, NSWindowDelegate, NSTableViewDat
                 })
             }
             suffix.append(iconButton("trash", "Remove the download") { [weak self] in
-                do {
-                    try FileManager.default.removeItem(atPath: p.dir)
-                    self?.rebuildLocal()
-                } catch {
-                    self?.toast(error.localizedDescription)
+                confirm(self?.window, title: "Remove the download of \(p.spec)?",
+                        message: "It is deleted from Typst’s package cache. It is downloaded again when a document needs it.",
+                        ok: "Remove", destructive: true) { ok in
+                    guard ok else { return }
+                    do {
+                        try FileManager.default.removeItem(atPath: p.dir)
+                        self?.rebuildLocal()
+                    } catch {
+                        self?.toast(error.localizedDescription)
+                    }
                 }
             })
             crow.append(prefRow(p.spec, subtitle: Files.formatSize(size), suffix: suffix))

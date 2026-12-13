@@ -512,11 +512,11 @@ final class ProjectSearchView: NSObject, NSTableViewDataSource, NSTableViewDeleg
         rows = []
         table.reloadData()
         guard let re = pattern(), let root = root ?? window.projectRoot else { return }
-        let files = ProjectSearch.files(root: root)
         let open = Dictionary(window.pages.map { ($0.path, $0.string) }, uniquingKeysWith: { a, _ in a })
         summary.stringValue = "Searching…"
         background({
-            ProjectSearch.search(re, in: files) { open[$0] ?? Files.readUTF8($0) }
+            // the walk too: a big project shouldn't freeze the window
+            ProjectSearch.search(re, in: ProjectSearch.files(root: root)) { open[$0] ?? Files.readUTF8($0) }
         }, done: { [weak self] (result: ProjectSearch.Result) in
             guard let self else { return }
             for f in result.files {

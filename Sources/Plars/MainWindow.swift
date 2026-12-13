@@ -795,13 +795,76 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
         }
     }
 
-    func save(_ page: EditorPage) {
-        do { try page.save() } catch { toast("Could not save \(page.title): \(error.localizedDescription)") }
-        git.refresh()
+    /// Save `page`. If the file changed on disk since it was loaded or saved
+    /// (another app wrote it while this window stayed in front, so nobody
+    /// was told), ask before replacing that version. `done` gets whether the
+    /// page ended up with no unsaved changes; with no conflict it runs at once.
+    func save(_ page: EditorPage, then done: ((Bool) -> Void)? = nil) {
+        guard page.diskChanged || page.diskConflict else {
+            done?(write(page))
+            return
+        }
+        confirmOverwrite(page) { [weak self] choice in
+            guard let self else { return }
+            switch choice {
+            case .overwrite: done?(self.write(page))
+            case .revert:
+                page.reload()
+                done?(!page.isModified)
+            case .cancel: done?(false)
+            }
+        }
     }
 
-    func saveAll() {
-        for p in pages where p.isModified { save(p) }
+    private func write(_ page: EditorPage) -> Bool {
+        defer { git.refresh() }
+        do {
+            try page.save()
+            return true
+        } catch {
+            toast("Could not save \(page.title): \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Save `list` one after another, stopping at the first that isn't saved.
+    func save(each list: [EditorPage], then done: @escaping (Bool) -> Void) {
+        guard let first = list.first else { return done(true) }
+        save(first) { [weak self] ok in
+            guard ok, let self else { return done(false) }
+            self.save(each: Array(list.dropFirst()), then: done)
+        }
+    }
+
+    func saveAll(then done: ((Bool) -> Void)? = nil) {
+        save(each: pages.filter(\.isModified)) { done?($0) }
+    }
+
+    enum OverwriteChoice { case overwrite, revert, cancel }
+
+    /// The smoke test answers the "changed on disk" question itself.
+    var smokeOverwriteAnswer: OverwriteChoice?
+
+    private func confirmOverwrite(_ page: EditorPage, _ done: @escaping (OverwriteChoice) -> Void) {
+        if let answer = smokeOverwriteAnswer { return done(answer) }
+        let alert = NSAlert()
+        alert.messageText = "“\(page.title)” changed on disk"
+        alert.informativeText = "Another app changed it since Plars opened or last saved it. Saving replaces that version with yours; reverting discards your changes."
+        alert.addButton(withTitle: "Save Anyway")
+        alert.addButton(withTitle: "Cancel")
+        let revert = alert.addButton(withTitle: "Revert to Disk")
+        revert.hasDestructiveAction = true
+        let handle = { (r: NSApplication.ModalResponse) in
+            switch r {
+            case .alertFirstButtonReturn: done(.overwrite)
+            case .alertThirdButtonReturn: done(.revert)
+            default: done(.cancel)
+            }
+        }
+        // after the sheet that may have led here (Save Changes?) has gone
+        DispatchQueue.main.async { [weak self] in
+            if let window = self?.window { alert.beginSheetModal(for: window, completionHandler: handle) } else { handle(alert.runModal()) }
+        }
     }
 
     private func select(index: Int) {
@@ -907,8 +970,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
             guard let self else { return }
             switch r {
             case .alertFirstButtonReturn:
-                for p in list { self.save(p) }
-                done(!list.contains { $0.isModified })
+                self.save(each: list) { ok in done(ok && !list.contains { $0.isModified }) }
             case .alertThirdButtonReturn: done(true)
             default: done(false)
             }
@@ -1021,6 +1083,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
         }
         askText(window, title: folder ? "New Folder" : "New File", initial: folder ? "folder" : "untitled.typ", ok: "Create", selectStem: true) { [weak self] name in
             guard let self else { return }
+            // "sub/new.typ" makes the folder too; ".." would leave this one
+            guard Files.isValidRelativePath(name) else {
+                self.toast("“\(name)” isn’t a valid name")
+                return
+            }
             let path = Paths.join(dir, name)
             if Paths.exists(path) {
                 self.toast("\(name) already exists")
@@ -1099,15 +1166,19 @@ final class MainWindow: NSWindowController, NSWindowDelegate, PageOwner, NSSplit
         case "rename":
             askText(window, title: "Rename", initial: Paths.basename(path), ok: "Rename", selectStem: true) { [weak self] name in
                 guard let self else { return }
-                let new = Paths.join(Paths.parent(path), name)
-                if Paths.exists(new) {
-                    self.toast("\(name) already exists")
+                guard Files.isValidName(name) else {
+                    self.toast("“\(name)” isn’t a valid name")
                     return
                 }
-                do { try FileManager.default.moveItem(atPath: path, toPath: new) } catch {
+                let new: String
+                do { new = try Files.renameEntry(path, to: name) } catch let e as CocoaError where e.code == .fileWriteFileExists {
+                    self.toast("\(name) already exists")
+                    return
+                } catch {
                     self.toast(error.localizedDescription)
                     return
                 }
+                if new == path { return }
                 self.followMove(path, new)
                 self.fileTree.refresh()
                 if self.current?.path == new { self.fileTree.reveal(new) }

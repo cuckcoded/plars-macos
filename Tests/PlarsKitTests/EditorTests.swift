@@ -467,6 +467,45 @@ final class SearchCompletionTests: XCTestCase {
         XCTAssertEqual(ProjectSearch.replace("a.b axb", lit, with: "$0", regex: false).0, "$0 axb")
     }
 
+    /// Symlinks: a loop used to make the walk explode, a linked file was
+    /// listed (and so replaced) twice, a link to ~ walked the home folder.
+    func testProjectFilesAndSymlinks() throws {
+        let dir = Paths.canonical(NSTemporaryDirectory()) + "/plars-links-\(UUID().uuidString)"
+        let outside = dir + "-outside"
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: dir + "/sub", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(atPath: dir)
+            try? fm.removeItem(atPath: outside)
+        }
+        try "a".write(toFile: dir + "/main.typ", atomically: true, encoding: .utf8)
+        try "b".write(toFile: dir + "/sub/b.typ", atomically: true, encoding: .utf8)
+        try "c".write(toFile: outside + "/secret.typ", atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(atPath: dir + "/sub/loop", withDestinationPath: "..")
+        try fm.createSymbolicLink(atPath: dir + "/sub/loop2", withDestinationPath: dir)
+        try fm.createSymbolicLink(atPath: dir + "/alias.typ", withDestinationPath: dir + "/main.typ")
+        try fm.createSymbolicLink(atPath: dir + "/away", withDestinationPath: outside)
+        try Data(count: ProjectSearch.maxFileSize + 1).write(to: URL(fileURLWithPath: dir + "/huge.csv"))
+
+        let files = ProjectSearch.files(root: dir).map { Paths.relative($0, to: dir) }
+        // alias.typ sorts first, so it stands for main.typ
+        XCTAssertEqual(files, ["alias.typ", "sub/b.typ"])
+
+        // replacing twice through two paths would double this
+        let re = try XCTUnwrap(ProjectSearch.pattern("b", matchCase: true, wholeWord: false, regex: false))
+        XCTAssertEqual(ProjectSearch.replace("abc", re, with: "bb", regex: false).0, "abbc")
+    }
+
+    /// An empty match would put the replacement between every two characters.
+    func testReplaceSkipsEmptyMatches() throws {
+        let re = try XCTUnwrap(ProjectSearch.pattern("x*", matchCase: true, wholeWord: false, regex: true))
+        let (out, n) = ProjectSearch.replace("axxb", re, with: "-", regex: true)
+        XCTAssertEqual(out, "a-b")
+        XCTAssertEqual(n, 1)
+        XCTAssertEqual(ProjectSearch.search(re, in: ["f"]) { _ in "axxb" }.total, 1)
+    }
+
     func testCompletion() {
         let items = CompletionItem.parse(JSON.parse("""
         {"items": [

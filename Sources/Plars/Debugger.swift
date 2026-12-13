@@ -172,7 +172,14 @@ final class DebugPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             print("No Typst file to debug (and tinymist is required).\n")
             return
         }
-        win.saveAll()
+        // saving may ask first (a file changed on disk); launch once it's done
+        win.saveAll { [weak self] ok in
+            if ok { self?.launch(tinymist: tinymist, program: program) }
+        }
+    }
+
+    private func launch(tinymist: String, program: String) {
+        guard let win = window, dap?.alive != true else { return }
         let root = win.projectRoot ?? Paths.parent(program)
         console.string = ""
         print("Launching debugger for \(Paths.relative(program, to: root))\n")

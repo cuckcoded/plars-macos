@@ -121,6 +121,61 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: tmp).count, 3)
     }
 
+    func testNamesAndRenames() throws {
+        XCTAssertTrue(Files.isValidName("notes.typ"))
+        for bad in ["", ".", "..", "a/b", "x\0y"] { XCTAssertFalse(Files.isValidName(bad), bad) }
+        XCTAssertTrue(Files.isValidRelativePath("sub/new.typ"))
+        for bad in ["../x.typ", "sub//x", "/abs", "a/./b", ""] { XCTAssertFalse(Files.isValidRelativePath(bad), bad) }
+
+        let a = tmp + "/main.typ"
+        try "x".write(toFile: a, atomically: true, encoding: .utf8)
+        try "y".write(toFile: tmp + "/other.typ", atomically: true, encoding: .utf8)
+        // never onto another file
+        XCTAssertThrowsError(try Files.renameEntry(a, to: "other.typ"))
+        XCTAssertEqual(Files.readUTF8(tmp + "/other.typ"), "y")
+        XCTAssertThrowsError(try Files.renameEntry(a, to: "../escape.typ"))
+        // a change of case only (on a case-insensitive disk the new name "exists")
+        let up = try Files.renameEntry(a, to: "Main.typ")
+        XCTAssertEqual(up, tmp + "/Main.typ")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: tmp).contains("Main.typ"))
+        XCTAssertEqual(Files.readUTF8(up), "x")
+        XCTAssertTrue(Files.sameFile(up, up))
+        XCTAssertFalse(Files.sameFile(up, tmp + "/other.typ"))
+    }
+
+    func testThumbnailNamesStayInTheCache() {
+        XCTAssertNil(Net.thumbnail("../../evil"))
+        XCTAssertNil(Net.thumbnail(".hidden.png"))
+        XCTAssertNil(Net.thumbnail("a/b.png"))
+    }
+
+    /// Replacing the file used to leave its other hard links on the old text.
+    func testWriteAtomicKeepsHardLinks() throws {
+        let a = tmp + "/a.typ", b = tmp + "/b.typ"
+        try "old".write(toFile: a, atomically: true, encoding: .utf8)
+        XCTAssertEqual(link(a, b), 0)
+        try Files.writeAtomic(a, "new")
+        XCTAssertEqual(Files.readUTF8(b), "new")
+        var st = stat()
+        XCTAssertEqual(stat(a, &st), 0)
+        XCTAssertEqual(st.st_nlink, 2)
+    }
+
+    #if canImport(Darwin)
+    /// Finder tags and other extended attributes survive a save.
+    func testWriteAtomicKeepsExtendedAttributes() throws {
+        let f = tmp + "/tagged.typ"
+        try "old".write(toFile: f, atomically: true, encoding: .utf8)
+        let value = Array("plars".utf8)
+        XCTAssertEqual(setxattr(f, "org.plars.test", value, value.count, 0, 0), 0)
+        try Files.writeAtomic(f, "new")
+        var buf = [UInt8](repeating: 0, count: 16)
+        let n = getxattr(f, "org.plars.test", &buf, buf.count, 0, 0)
+        XCTAssertEqual(n, value.count)
+        XCTAssertEqual(Array(buf.prefix(max(0, n))), value)
+    }
+    #endif
+
     func testGuessMain() throws {
         try "".write(toFile: tmp + "/b.typ", atomically: true, encoding: .utf8)
         try "".write(toFile: tmp + "/a.typ", atomically: true, encoding: .utf8)
@@ -221,6 +276,33 @@ final class MarkdownTests: XCTestCase {
     }
 }
 
+final class MarkdownLimitsTests: XCTestCase {
+    /// Crafted nesting used to take seconds (quadratic) or more.
+    func testPathologicalInputIsFast() {
+        let inputs = [
+            String(repeating: ">", count: 20_000) + " x",
+            String(repeating: "*a ", count: 20_000) + String(repeating: "_b ", count: 20_000),
+            String(repeating: "[a", count: 50_000),
+            String(repeating: "[", count: 5_000) + "x" + String(repeating: "](u)", count: 5_000),
+            (0..<200).map { String(repeating: "  ", count: $0) + "- x" }.joined(separator: "\n"),
+        ]
+        for md in inputs {
+            let t = Date()
+            _ = Markdown.parse(md)
+            _ = Markdown.docBlocks(md)
+            XCTAssertLessThan(Date().timeIntervalSince(t), 3, String(md.prefix(20)))
+        }
+    }
+
+    func testDeepNestingStillParses() {
+        guard case let .quote(inner)? = Markdown.parse(">>> deep").first else { return XCTFail() }
+        guard case .quote? = inner.first else { return XCTFail() }
+        // past the limit the rest is text, not lost
+        let deep = Markdown.plain(Markdown.inlines(String(repeating: "*", count: 1) + String(repeating: "[", count: 40) + "x" + String(repeating: "](u)", count: 40) + "*"))
+        XCTAssertTrue(deep.contains("x"), deep)
+    }
+}
+
 final class LSPTests: XCTestCase {
     func testTinymistConfig() {
         let c = LSPClient.tinymistConfig()
@@ -302,5 +384,17 @@ final class LinksTests: XCTestCase {
         XCTAssertFalse(Links.isOnDomain(URL(string: "http://typst.app/docs")!, "typst.app"))
         XCTAssertFalse(Links.isOnDomain(URL(string: "https://typst.app.evil.example/")!, "typst.app"))
         XCTAssertEqual(Links.withoutFragment(URL(string: "https://a.b/c/#top")!), "https://a.b/c/")
+    }
+}
+
+final class BreakpointTests: XCTestCase {
+    func testBreakpointsFollowTheirLines() {
+        // Return at the start of line 3: its text, and its breakpoint, move to line 4
+        XCTAssertEqual(Breakpoints.shift([1, 3, 5], editLine: 3, atLineStart: true, delta: 1), [1, 4, 6])
+        // Return in the middle of line 3: the breakpoint stays with the line's start
+        XCTAssertEqual(Breakpoints.shift([1, 3, 5], editLine: 3, atLineStart: false, delta: 1), [1, 3, 6])
+        // lines 4 and 5 deleted (joined into 3): theirs land on 3, later ones move up
+        XCTAssertEqual(Breakpoints.shift([3, 4, 5, 9], editLine: 3, atLineStart: false, delta: -2), [3, 7])
+        XCTAssertEqual(Breakpoints.shift([2, 8], editLine: 4, atLineStart: true, delta: 0), [2, 8])
     }
 }

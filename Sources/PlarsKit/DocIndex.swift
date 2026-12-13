@@ -191,6 +191,10 @@ public enum Net {
 
     /// A thumbnail (kept on disk).
     public static func thumbnail(_ file: String) -> Data? {
+        // the name comes from the downloaded index: a plain file name only,
+        // so it can't write (or read) outside the thumbnail cache
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard Files.isValidName(file), !file.hasPrefix("."), file.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
         let path = Paths.join(Paths.join(Paths.cacheDir, "thumbnails"), file)
         if let d = FileManager.default.contents(atPath: path) { return d }
         guard case let .success(d) = fetch("\(Universe.registry)/thumbnails/\(file)") else { return nil }

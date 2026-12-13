@@ -32,6 +32,11 @@ public enum Markdown {
 
     // MARK: blocks
 
+    /// How deep quotes, lists, emphasis and links may nest before the rest is
+    /// plain text. The text comes from packages (hover docs), so crafted
+    /// nesting must not cost quadratic time, nor overflow the stack.
+    static let maxDepth = 32
+
     public static func parse(_ text: String) -> [Block] {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\t", with: "    ")
             .components(separatedBy: "\n")
@@ -42,6 +47,7 @@ public enum Markdown {
     struct BlockParser {
         let lines: [String]
         var i = 0
+        var depth = 0
 
         static func indent(_ s: String) -> Int { s.prefix { $0 == " " }.count }
         static func isBlank(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -141,6 +147,11 @@ public enum Markdown {
         }
 
         mutating func parseBlocks() -> [Block] {
+            if depth >= Markdown.maxDepth {
+                let rest = lines[i...].joined(separator: "\n")
+                i = lines.count
+                return rest.allSatisfy(\.isWhitespace) ? [] : [.paragraph(Markdown.inlines(rest))]
+            }
             var out: [Block] = []
             while i < lines.count {
                 let line = lines[i]
@@ -199,6 +210,7 @@ public enum Markdown {
                         i += 1
                     }
                     var sub = BlockParser(lines: inner)
+                    sub.depth = depth + 1
                     out.append(.quote(sub.parseBlocks()))
                     continue
                 }
@@ -317,6 +329,7 @@ public enum Markdown {
                 }
                 tasks.append(task)
                 var sub = BlockParser(lines: body)
+                sub.depth = depth + 1
                 parsed.append(sub.parseBlocks())
             }
             return .list(start: ordered ? first.0 : nil, tight: tight, items: parsed, tasks: tasks)
@@ -325,19 +338,39 @@ public enum Markdown {
 
     // MARK: inlines
 
-    public static func inlines(_ text: String) -> [Inline] {
-        var p = InlineParser(Array(text))
+    public static func inlines(_ text: String) -> [Inline] { inlines(text, depth: 0) }
+
+    static func inlines(_ text: String, depth: Int) -> [Inline] {
+        var p = InlineParser(Array(text), depth: depth)
         return p.parse(until: nil)
     }
 
     struct InlineParser {
         let c: [Character]
+        let depth: Int
         var i = 0
-        init(_ c: [Character]) { self.c = c }
+
+        /// What scanning ahead has found already, so each scan runs once
+        /// rather than once per opening delimiter.
+        private final class Memo {
+            /// backtick run length -> the smallest start with no closing run after it
+            var codeFail: [Int: Int] = [:]
+            /// "\(delimiter)\(width)" -> the smallest start with no closer after it
+            var emphFail: [String: Int] = [:]
+            /// "[" -> its "]"
+            var brackets: [Int: Int]?
+        }
+        private let memo = Memo()
+
+        init(_ c: [Character], depth: Int = 0) {
+            self.c = c
+            self.depth = depth
+        }
 
         static let punct = Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
         mutating func parse(until stop: Character?) -> [Inline] {
+            if depth >= Markdown.maxDepth { return c.isEmpty ? [] : [.text(String(c))] }
             var out: [Inline] = []
             var text = ""
             func flush() {
@@ -389,7 +422,7 @@ public enum Markdown {
                         // opening run longer than what we use: keep the rest as text
                         if n > width { text += String(repeating: String(ch), count: n - width) }
                         flush()
-                        var sub = InlineParser(Array(c[(i + n)..<close]))
+                        var sub = InlineParser(Array(c[(i + n)..<close]), depth: depth + 1)
                         let inner = sub.parse(until: nil)
                         if ch == "~" { out.append(.strike(inner)) } else if width == 2 { out.append(.strong(inner)) } else { out.append(.emph(inner)) }
                         i = close + width
@@ -400,7 +433,7 @@ public enum Markdown {
                 case "!" where i + 1 < c.count && c[i + 1] == "[":
                     if let (label, url, title, end) = linkAt(i + 1) {
                         flush()
-                        out.append(.image(src: url, alt: plain(Markdown.inlines(label)), title: title))
+                        out.append(.image(src: url, alt: plain(Markdown.inlines(label, depth: depth + 1)), title: title))
                         i = end
                     } else {
                         text.append(ch)
@@ -409,7 +442,7 @@ public enum Markdown {
                 case "[":
                     if let (label, url, title, end) = linkAt(i) {
                         flush()
-                        out.append(.link(url: url, title: title, Markdown.inlines(label)))
+                        out.append(.link(url: url, title: title, Markdown.inlines(label, depth: depth + 1)))
                         i = end
                     } else {
                         text.append(ch)
@@ -495,6 +528,7 @@ public enum Markdown {
         func closeWidth(_ at: Int, _ ch: Character) -> Int { run(of: ch, at: at) }
 
         func findCodeClose(from: Int, n: Int) -> Int? {
+            if let f = memo.codeFail[n], from >= f { return nil }
             var j = from
             while j < c.count {
                 if c[j] == "`" {
@@ -505,10 +539,19 @@ public enum Markdown {
                     j += 1
                 }
             }
+            memo.codeFail[n] = min(from, memo.codeFail[n] ?? from)
             return nil
         }
 
         func findEmphClose(_ ch: Character, n: Int, from: Int) -> Int? {
+            let key = "\(ch)\(n)"
+            if let f = memo.emphFail[key], from >= f { return nil }
+            if let found = scanEmphClose(ch, n: n, from: from) { return found }
+            memo.emphFail[key] = min(from, memo.emphFail[key] ?? from)
+            return nil
+        }
+
+        private func scanEmphClose(_ ch: Character, n: Int, from: Int) -> Int? {
             var j = from
             while j < c.count {
                 if c[j] == "`" {
@@ -536,24 +579,34 @@ public enum Markdown {
         }
 
         /// `[label](url "title")` at `j`: label, url, title and the index after it.
-        func linkAt(_ j: Int) -> (String, String, String?, Int)? {
-            var depth = 0
-            var k = j
-            var close: Int?
-            while k < c.count {
-                if c[k] == "\\" { k += 2; continue }
-                if c[k] == "`" {
-                    let m = run(of: "`", at: k)
-                    if let e = findCodeClose(from: k + m, n: m) { k = e + m; continue }
+        /// The "]" matching the "[" at `j`, skipping escapes and code spans;
+        /// all pairs are found in one pass the first time.
+        func matchingBracket(_ j: Int) -> Int? {
+            if memo.brackets == nil {
+                var pairs: [Int: Int] = [:]
+                var open: [Int] = []
+                var k = 0
+                while k < c.count {
+                    if c[k] == "\\" { k += 2; continue }
+                    if c[k] == "`" {
+                        let m = run(of: "`", at: k)
+                        if let e = findCodeClose(from: k + m, n: m) { k = e + m } else { k += m }
+                        continue
+                    }
+                    if c[k] == "[" {
+                        open.append(k)
+                    } else if c[k] == "]", let o = open.popLast() {
+                        pairs[o] = k
+                    }
+                    k += 1
                 }
-                if c[k] == "[" { depth += 1 }
-                if c[k] == "]" {
-                    depth -= 1
-                    if depth == 0 { close = k; break }
-                }
-                k += 1
+                memo.brackets = pairs
             }
-            guard let cl = close, cl + 1 < c.count, c[cl + 1] == "(" else { return nil }
+            return memo.brackets?[j]
+        }
+
+        func linkAt(_ j: Int) -> (String, String, String?, Int)? {
+            guard let cl = matchingBracket(j), cl + 1 < c.count, c[cl + 1] == "(" else { return nil }
             var m = cl + 2
             while m < c.count, c[m] == " " { m += 1 }
             var url = ""
@@ -713,7 +766,12 @@ public enum Markdown {
     }
 
     /// Markdown as tinymist writes it for hovers and completion docs, as blocks.
+    /// Docs longer than this are cut: a hover or completion popup has no use
+    /// for more, and it bounds the work on text a package wrote.
+    public static let maxDocLength = 100_000
+
     public static func docBlocks(_ md: String) -> [DocBlock] {
+        let md = md.utf16.count > maxDocLength ? String(md.prefix(maxDocLength)) + "…" : md
         var out: [DocBlock] = []
         var spans: [Span] = []
         var lists: [Int?] = []

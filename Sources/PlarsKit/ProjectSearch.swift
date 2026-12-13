@@ -49,25 +49,55 @@ public enum ProjectSearch {
         }
     }
 
+    /// Files bigger than this aren't searched (a data dump, not a document).
+    public static let maxFileSize = 8 << 20
+
     /// The searchable files under `root`, skipping hidden files and folders, sorted.
+    ///
+    /// Symlinks are followed only to places inside the project, and each
+    /// folder is walked once, so a link back up the tree can't make the walk
+    /// endless, nor a link to `~` make it walk the home folder. A file
+    /// reached by several paths is listed once (by its first path), so
+    /// Replace All never edits it twice.
     public static func files(root: String) -> [String] {
-        var out: [String] = []
+        let realRoot = Paths.canonical(root)
+        let inside = { (real: String) in real == realRoot || real.hasPrefix(realRoot.hasSuffix("/") ? realRoot : realRoot + "/") }
+        var found: [(path: String, real: String)] = []
+        var seenDirs: Set<String> = [realRoot]
         var stack = [root]
         let fm = FileManager.default
         while let dir = stack.popLast() {
             guard let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
             for name in names where !name.hasPrefix(".") {
                 let p = Paths.join(dir, name)
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
-                if isDir.boolValue {
-                    stack.append(p)
-                } else if extensions.contains((name as NSString).pathExtension.lowercased()) {
-                    out.append(p)
+                guard let attrs = try? fm.attributesOfItem(atPath: p) else { continue }
+                var type = attrs[.type] as? FileAttributeType
+                var real = p
+                if type == .typeSymbolicLink {
+                    real = Paths.canonical(p)
+                    guard inside(real), let target = try? fm.attributesOfItem(atPath: real) else { continue }
+                    type = target[.type] as? FileAttributeType
+                    if type == .typeRegular, let size = target[.size] as? NSNumber, size.intValue > maxFileSize { continue }
+                } else if type == .typeDirectory {
+                    real = Paths.canonical(p)
+                } else if let size = attrs[.size] as? NSNumber, size.intValue > maxFileSize {
+                    continue
+                }
+                if type == .typeDirectory {
+                    if seenDirs.insert(real).inserted { stack.append(p) }
+                } else if type == .typeRegular, extensions.contains((name as NSString).pathExtension.lowercased()) {
+                    found.append((p, real))
                 }
             }
         }
-        return out.sorted()
+        found.sort { $0.path < $1.path }
+        var seenFiles = Set<String>()
+        var out: [String] = []
+        for f in found {
+            let key = f.real == f.path ? Paths.canonical(f.path) : f.real
+            if seenFiles.insert(key).inserted { out.append(f.path) }
+        }
+        return out
     }
 
     /// Search `paths`, reading each through `read` (open documents give their
@@ -111,12 +141,22 @@ public enum ProjectSearch {
 
     /// Replace every match in `text`; `template` is literal unless `regex`
     /// (then `$1` refers to groups).
+    /// Empty matches (`x*`, `^`) are skipped, as the search skips them: else
+    /// Replace All would insert the replacement between every two characters.
     public static func replace(_ text: String, _ re: NSRegularExpression, with template: String, regex: Bool) -> (String, Int) {
-        let range = NSRange(location: 0, length: (text as NSString).length)
-        let n = re.numberOfMatches(in: text, range: range)
-        if n == 0 { return (text, 0) }
+        let ns = text as NSString
+        let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length)).filter { $0.range.length > 0 }
+        if matches.isEmpty { return (text, 0) }
         let t = regex ? template : NSRegularExpression.escapedTemplate(for: template)
-        return (re.stringByReplacingMatches(in: text, range: range, withTemplate: t), n)
+        var out = ""
+        var last = 0
+        for m in matches {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            out += re.replacementString(for: m, in: text, offset: 0, template: t)
+            last = NSMaxRange(m.range)
+        }
+        out += ns.substring(from: last)
+        return (out, matches.count)
     }
 }
 

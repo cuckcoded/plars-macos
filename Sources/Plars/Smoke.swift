@@ -290,6 +290,23 @@ final class SmokeTest {
             done(disk == self.page.string && !self.page.isModified, "\(disk.count) characters on disk")
         }
 
+        step("save asks before replacing a version changed on disk") { done in
+            // another app writes the file while the window stays in front
+            let other = "// written elsewhere\n" + (Files.readUTF8(main) ?? "")
+            try? Files.writeAtomic(main, other)
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: main)
+            self.insertAtEnd("\nMine.")
+            var cancelled = false, saved = false
+            self.win.smokeOverwriteAnswer = .cancel
+            self.win.save(self.page) { ok in cancelled = !ok }
+            let kept = Files.readUTF8(main) == other
+            self.win.smokeOverwriteAnswer = .overwrite
+            self.win.save(self.page) { ok in saved = ok }
+            let mine = Files.readUTF8(main) == self.page.string
+            self.win.smokeOverwriteAnswer = nil
+            done(cancelled && kept && saved && mine, "cancel kept theirs: \(cancelled && kept), save anyway wrote mine: \(saved && mine)")
+        }
+
         step("tinymist starts", required: false, timeout: 70) { done in
             guard self.hasTinymist else { return done(false, "tinymist not found") }
             self.wait(60, { self.win.lsp?.ready == true }) { ok in

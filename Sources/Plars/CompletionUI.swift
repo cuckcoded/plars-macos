@@ -233,7 +233,7 @@ final class CompletionController: NSObject, NSTableViewDataSource, NSTableViewDe
         var parts: [String] = []
         if !item.item["detail"].str.isEmpty { parts.append(item.item["detail"].str) }
         let d = item.documentation
-        if !d.isEmpty, d != item.item["detail"].str { parts.append(Markdown.plain(Markdown.inlines(d))) }
+        if !d.isEmpty, d != item.item["detail"].str { parts.append(Markdown.plain(Markdown.inlines(String(d.prefix(Markdown.maxDocLength))))) }
         doc.stringValue = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         doc.isHidden = doc.stringValue.isEmpty
     }
